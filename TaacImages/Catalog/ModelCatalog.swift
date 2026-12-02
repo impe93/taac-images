@@ -48,16 +48,26 @@ struct GenerationModel: Identifiable, Hashable {
     let family: String
     let styles: Set<ImageStyle>
     let steps: Int
-    /// Told to the language model so it writes prompts this model responds to.
+    /// Tags the model expects in front of every prompt, whatever the request. The app writes them,
+    /// so they are there even when the language model forgets them.
+    var promptPrefix = ""
+    /// Told to the language model so it writes prompts this model responds to. One rule per line.
     let promptGuide: String
 
     var id: String { descriptor.id }
+
+    /// The prompt as the model receives it.
+    func prefixed(_ prompt: String) -> String {
+        prompt.hasPrefix(promptPrefix) ? prompt : promptPrefix + prompt
+    }
 }
 
 /// An instruction-based editing model that takes reference images.
 struct EditModel: Hashable {
     let descriptor: ModelDescriptor
     let steps: Int
+    /// Told to the language model so it writes instructions this model follows. One rule per line.
+    let promptGuide: String
 }
 
 /// A local language model that runs the conversation.
@@ -97,6 +107,8 @@ struct ModelCatalog {
 }
 
 extension ModelCatalog {
+    // The prompt guides condense what each model's authors publish about prompting it: the prompt-enhancer
+    // template of Z-Image, the model card of Anima, and the prompt-rewrite system prompts of Qwen-Image 2.1.
     static let standard = ModelCatalog(
         generationModels: [
             GenerationModel(
@@ -111,10 +123,22 @@ extension ModelCatalog {
                 styles: [.photorealistic],
                 steps: 9,
                 promptGuide: """
-                    One flowing English paragraph of 60-120 words, like a photographer's brief: the subject and \
-                    its concrete details (age, skin, hair, clothing, expression, pose), the setting, the light \
-                    (source, direction, time of day), and the camera (lens, framing, depth of field). \
-                    Plain descriptive sentences, no keyword lists, no quality tags, no negative instructions.
+                    One paragraph of 120 to 200 English words that describes the finished photograph as if you \
+                    were looking at it: this model works best with long, detailed prompts.
+                    Keep everything the user fixed (who and how many, actions, colours, named places and objects, \
+                    text) and decide everything they left open.
+                    Open with the kind of photograph that suits the subject (a portrait, a street scene, a \
+                    landscape, a still life, a macro shot, an aerial view) and what it shows. Then cover the \
+                    subject's visible details (for a person: age range, build, skin, hair, expression, pose, \
+                    each garment with its colour and material), the setting from foreground to background, the \
+                    light (source, direction, quality, time of day, shadows), the camera (framing, angle, lens, \
+                    depth of field) and the colour palette.
+                    Give materials and textures rather than bare nouns (weathered oak, brushed steel, coarse linen).
+                    Text that must be readable goes in double quotes exactly as it should appear, with where it \
+                    is and what it is written on.
+                    Plain statements of what is visible: no keyword lists, no metaphors, no quality words ("8K", \
+                    "masterpiece", "highly detailed"), no instructions ("create", "make sure"), and no mention of \
+                    what is absent, because this model takes no negative prompt.
                     """
             ),
             GenerationModel(
@@ -128,13 +152,23 @@ extension ModelCatalog {
                 family: "anima-turbo",
                 styles: [.illustration],
                 steps: 10,
+                promptPrefix: "masterpiece, best quality, score_7, safe, ",
                 promptGuide: """
-                    Begin with "masterpiece, best quality, score_7, safe, " and continue with two to four detailed \
-                    English sentences. Open with the medium ("A black and white manga illustration of", "An anime \
-                    screenshot of", "A watercolor painting of"), then the characters with their appearance and \
-                    clothing, the action, the setting, and the look of the drawing (line work, shading, palette). \
-                    When the user names an artist, add it as a lowercase tag prefixed with @ ("@inoue takehiko"); \
-                    name known characters and series with their usual capitalisation.
+                    Two to four full English sentences: very short prompts give unpredictable pictures. The app \
+                    puts the quality tags in front by itself, so do not write "masterpiece", "best quality" or \
+                    score tags.
+                    Open with the medium ("A black and white manga illustration of", "An anime screenshot of", \
+                    "A watercolor painting of", "A flat cartoon of").
+                    Name each character and describe their look right after the name (hair, eyes, clothing), \
+                    above all when there are several; for an existing character keep to the traits you are \
+                    sure of. Then the action, the setting, the framing, and the look of the drawing (line work, \
+                    shading, palette).
+                    Write the names of characters and series with their normal capitalisation.
+                    Only when the user names an artist, put the artist first as a lowercase tag with @ in front \
+                    and a full stop after it ("@inoue takehiko. A black and white manga illustration of ..."): \
+                    without the @ it has almost no effect.
+                    This model does not draw photographs, and it can write only a word or two of text: put that \
+                    in double quotes and leave longer text out.
                     """
             ),
         ],
@@ -146,7 +180,30 @@ extension ModelCatalog {
                 sizeGB: 13.9,
                 license: .qwenResearch
             ),
-            steps: 8
+            steps: 8,
+            promptGuide: """
+                Write an instruction, not a description of the finished picture: open with the operation \
+                ("Replace", "Change", "Add", "Remove", "Turn") and name what it applies to so that it cannot be \
+                mistaken for anything else in the picture ("the red car on the left", not "the vehicle").
+                Say concretely how the result looks (colour, material, shape, position, light) and commit to one \
+                reading: no alternatives, and no vague degrees such as "slightly" or "a bit". The change has to \
+                be unmistakable.
+                Ask only for what the user asked, and rely only on what you know is in the picture: do not \
+                invent details of it.
+                Do not describe the parts that stay as they are, because the model repaints whatever it reads \
+                described. When something is removed or moved, say that the background continues in its place.
+                A person keeps their face, and the picture keeps its medium (photograph, anime, painting), \
+                unless the user asks to change them.
+                Text that must appear in the picture goes in double quotes, exactly as written.
+                State what is there, not what is missing ("the sky is overcast", not "no sun").
+                With several images, give each one its role: the base whose framing and background are kept, \
+                and what is taken from each of the others (the person, the outfit, the pose, an object, the \
+                style). For a person's identity or an object's design, point at the image ("the woman from \
+                image 1") and do not describe the face or the design in words: described features are redrawn \
+                and the likeness is lost.
+                When the result is a new scene rather than an edit of one of the images, describe that scene as \
+                well: the place, the light and the framing.
+                """
         ),
         languageModels: [
             LanguageModel(

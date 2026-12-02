@@ -68,7 +68,7 @@ struct Assistant {
 
     static func systemPrompt(catalog: ModelCatalog) -> String {
         let styles = catalog.generationModels.flatMap { model in
-            model.styles.map { "- \($0.rawValue), for \($0.scope) (rendered by \(model.descriptor.name)): \(model.promptGuide)" }
+            model.styles.map { "- \($0.rawValue), for \($0.scope) (rendered by \(model.descriptor.name)):\n\(rules(model.promptGuide))" }
         }.sorted().joined(separator: "\n")
 
         return """
@@ -112,9 +112,16 @@ struct Assistant {
             for landscapes and scenes, 1:1 otherwise.
 
             ## Instructions for edit_image and compose_images
-            One or two imperative English sentences that say exactly what changes and how the result should \
-            look. In compose_images name every input by its number ("the person from image 1 in the pose of \
-            image 2, wearing the outfit from image 3") and say which image provides the person's identity.
+            Both are carried out by \(catalog.editModel.descriptor.name). One to three English sentences for \
+            an edit; a composition that builds a new scene may take a few more.
+            \(rules(catalog.editModel.promptGuide))
+            In edit_image call the picture "the image", without a number. In compose_images name every input \
+            by its number ("the person from image 1 in the pose of image 2, wearing the outfit from image 3").
             """
+    }
+
+    /// A model's prompt guide as a list: one item per line of the guide.
+    private static func rules(_ guide: String) -> String {
+        guide.split(separator: "\n").map { "  - \($0)" }.joined(separator: "\n")
     }
 }

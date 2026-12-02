@@ -60,6 +60,18 @@ struct PipelinePlannerTests {
         #expect(operation.family == "anima-turbo")
         #expect(operation.model == "mflux-community/anima-turbo-mflux-q8")
         #expect(operation.steps == 10)
+        #expect(operation.prompt == "masterpiece, best quality, score_7, safe, A manga fox")
+        #expect(plan.description == "A manga fox")
+    }
+
+    @Test func qualityTagsAreNotWrittenTwice() throws {
+        let prompt = "masterpiece, best quality, score_7, safe, A manga fox"
+        let plan = try plan(.generate(prompt: prompt, style: .illustration, aspectRatio: .square), for: Conversation())
+        guard case .generate(let operation) = plan.step else {
+            Issue.record("Expected a generation")
+            return
+        }
+        #expect(operation.prompt == prompt)
     }
 
     @Test func localEditRepaintsOnlyTheTargetOfTheCanvas() throws {
@@ -120,6 +132,11 @@ struct PipelinePlannerTests {
     }
 
     @Test func renumberingLeavesUnknownImagesAlone() {
-        #expect(PipelinePlanner.renumbered("Image 3 next to image 9", images: [3]) == "image 1 next to image 9")
+        #expect(PipelinePlanner.renumbered("Image 3 next to image 9", images: [3, 4]) == "image 1 next to image 9")
+    }
+
+    @Test func aSingleInputIsNotNumbered() throws {
+        let plan = try plan(.edit(instruction: "Turn the sky in image 0 overcast.", target: nil, image: 0), for: conversation(uploads: 1))
+        #expect(try edit(plan).prompt == "Turn the sky in the image overcast. Keep everything else in the image exactly the same.")
     }
 }

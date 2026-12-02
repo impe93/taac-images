@@ -86,7 +86,7 @@ struct PipelinePlanner {
                 step: .generate(GenerateOperation(
                     model: model.descriptor.id,
                     family: model.family,
-                    prompt: prompt,
+                    prompt: model.prefixed(prompt),
                     width: size.width,
                     height: size.height,
                     steps: model.steps,
@@ -100,7 +100,7 @@ struct PipelinePlanner {
             let base = try source(image)
             return PipelinePlan(
                 step: edit(
-                    prompt: "\(instruction) Keep everything else in the image exactly the same.",
+                    prompt: "\(Self.renumbered(instruction, images: [image])) Keep everything else in the image exactly the same.",
                     sources: [base],
                     maskTarget: target,
                     size: outputSize(matching: base)
@@ -142,14 +142,17 @@ struct PipelinePlanner {
         }
     }
 
-    /// Rewrites "image N" from chat numbering to the position of that image in `images`,
-    /// which is how the edit model refers to its inputs.
+    /// Rewrites "image N" from chat numbering to the position of that image in `images`, which is how
+    /// the edit model refers to its inputs. A single input has no number: it is just "the image".
+    ///
+    /// The model's own guide writes the inputs as tags ("<image1>"). Tried here, the tags changed nothing
+    /// in most compositions and took the person from the wrong image in one, so the plain wording stays.
     static func renumbered(_ instruction: String, images: [Int]) -> String {
         instruction.replacing(/(?i)image (\d+)/) { match in
             guard let number = Int(match.1), let position = images.firstIndex(of: number) else {
                 return String(match.0)
             }
-            return "image \(position + 1)"
+            return images.count == 1 ? "the image" : "image \(position + 1)"
         }
     }
 }

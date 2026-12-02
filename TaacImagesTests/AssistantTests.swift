@@ -82,4 +82,13 @@ struct AssistantTests {
         #expect(prompt.contains("- illustration, for anime, manga"))
         #expect(prompt.contains("Anima Turbo"))
     }
+
+    @Test func theInstructionsListEveryModelsPromptRules() {
+        let prompt = Assistant.systemPrompt(catalog: catalog)
+        let guides = catalog.generationModels.map(\.promptGuide) + [catalog.editModel.promptGuide]
+        for rule in guides.flatMap({ $0.split(separator: "\n") }) {
+            #expect(prompt.contains("  - \(rule)\n"))
+        }
+        #expect(prompt.contains("carried out by \(catalog.editModel.descriptor.name)"))
+    }
 }
