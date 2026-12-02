@@ -63,8 +63,8 @@ struct EditModel: Hashable {
 /// A local language model that runs the conversation.
 struct LanguageModel: Identifiable, Hashable {
     let descriptor: ModelDescriptor
-    /// Smallest unified memory this model is recommended for.
-    let recommendedMemoryGB: Int
+    /// Smallest unified memory this model is recommended for. `nil` when it is only ever the user's choice.
+    let recommendedMemoryGB: Int?
 
     var id: String { descriptor.id }
 }
@@ -73,7 +73,7 @@ struct LanguageModel: Identifiable, Hashable {
 struct ModelCatalog {
     let generationModels: [GenerationModel]
     let editModel: EditModel
-    /// Ordered from lightest to most capable.
+    /// Ordered from lightest to most capable; the ones that are never recommended come last.
     let languageModels: [LanguageModel]
 
     /// The model that renders a style; the first generation model is the fallback.
@@ -83,7 +83,7 @@ struct ModelCatalog {
 
     /// The most capable language model the machine is recommended for.
     func recommendedLanguageModel(memoryGB: Int) -> LanguageModel {
-        languageModels.last { $0.recommendedMemoryGB <= memoryGB } ?? languageModels[0]
+        languageModels.last { ($0.recommendedMemoryGB ?? .max) <= memoryGB } ?? languageModels[0]
     }
 
     func languageModel(id: String?) -> LanguageModel? {
@@ -155,7 +155,7 @@ extension ModelCatalog {
                     name: "Gemma 4 E4B",
                     summary: "Fastest replies",
                     sizeGB: 6.9,
-                    license: .gemma
+                    license: .apache2
                 ),
                 recommendedMemoryGB: 0
             ),
@@ -165,9 +165,19 @@ extension ModelCatalog {
                     name: "Gemma 4 12B (Q4)",
                     summary: "Best understanding and prompts",
                     sizeGB: 6.8,
-                    license: .gemma
+                    license: .apache2
                 ),
                 recommendedMemoryGB: 32
+            ),
+            LanguageModel(
+                descriptor: ModelDescriptor(
+                    id: "AEON-7/Gemma-4-12B-it-AEON-Abliterated-MLXFP4",
+                    name: "Gemma 4 12B Uncensored",
+                    summary: "Gemma 4 12B without content restrictions · community build",
+                    sizeGB: 10.0,
+                    license: .gemma
+                ),
+                recommendedMemoryGB: nil
             ),
         ]
     )

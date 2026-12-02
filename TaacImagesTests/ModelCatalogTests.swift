@@ -9,6 +9,14 @@ struct ModelCatalogTests {
         #expect(catalog.recommendedLanguageModel(memoryGB: memoryGB).descriptor.name == name)
     }
 
+    @Test func anUncensoredModelIsOfferedButNeverRecommended() {
+        let optional = catalog.languageModels.filter { $0.recommendedMemoryGB == nil }
+        #expect(optional.map(\.descriptor.name) == ["Gemma 4 12B Uncensored"])
+        for memoryGB in [8, 32, 128] {
+            #expect(!optional.contains(catalog.recommendedLanguageModel(memoryGB: memoryGB)))
+        }
+    }
+
     @Test func everyStyleHasAModel() {
         for style in ImageStyle.allCases {
             #expect(catalog.generationModel(for: style).styles.contains(style))
