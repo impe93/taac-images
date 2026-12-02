@@ -1,0 +1,112 @@
+import Foundation
+
+/// A request the embedded engine executes. Encoded as one JSON line, tagged with `name`.
+protocol EngineOperation: Encodable {
+    static var name: String { get }
+}
+
+/// Downloads a model repository into the models folder.
+struct DownloadOperation: EngineOperation {
+    static let name = "download"
+    let repo: String
+}
+
+/// Loads the language model ahead of the first message.
+struct WarmOperation: EngineOperation {
+    static let name = "warm"
+    let model: String
+}
+
+/// One turn of the language model: plain text, or a call to one of `tools`.
+struct ChatOperation: EngineOperation {
+    static let name = "chat"
+    let model: String
+    let messages: [Message]
+    let tools: [JSONValue]
+
+    struct Message: Encodable, Equatable {
+        let role: String
+        let content: String
+    }
+}
+
+/// Text-to-image.
+struct GenerateOperation: EngineOperation, Equatable {
+    static let name = "generate"
+    let model: String
+    let family: String
+    let prompt: String
+    let width: Int
+    let height: Int
+    let steps: Int
+    let seed: Int
+    let output: String
+}
+
+/// Instruction-based edit of `images[0]`, with further images as references.
+struct EditOperation: EngineOperation, Equatable {
+    static let name = "edit"
+    let model: String
+    let prompt: String
+    /// Absolute paths; the prompt refers to them as "image 1", "image 2", ...
+    let images: [String]
+    /// When set, only this region of `images[0]` is repainted; every other pixel is kept.
+    let maskTarget: String?
+    let width: Int
+    let height: Int
+    let steps: Int
+    let seed: Int
+    let output: String
+
+    private enum CodingKeys: String, CodingKey {
+        case model, prompt, images, maskTarget = "mask_target", width, height, steps, seed, output
+    }
+}
+
+/// What the engine reports while an operation runs.
+struct EngineProgress: Equatable {
+    enum Stage: String, Decodable {
+        case downloading, loading, thinking, rendering
+    }
+
+    let stage: Stage
+    /// 0...1 when the stage can measure itself.
+    let fraction: Double?
+}
+
+/// What an operation returns.
+struct EngineResult: Decodable, Equatable {
+    var text: String?
+    var toolCall: ToolCall?
+
+    struct ToolCall: Decodable, Equatable {
+        let name: String
+        let arguments: JSONValue
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case text, toolCall = "tool_call"
+    }
+}
+
+/// The local inference engine: language model, image models and downloads.
+protocol Engine: AnyObject {
+    func run(
+        _ operation: some EngineOperation,
+        onProgress: @escaping (EngineProgress) -> Void
+    ) async throws -> EngineResult
+
+    /// Stops whatever is running. Pending operations fail with `CancellationError`.
+    func cancelAll()
+}
+
+extension Engine {
+    func run(_ operation: some EngineOperation) async throws -> EngineResult {
+        try await run(operation, onProgress: { _ in })
+    }
+}
+
+struct EngineError: LocalizedError, Equatable {
+    let message: String
+    var errorDescription: String? { message }
+}

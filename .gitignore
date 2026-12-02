@@ -1,0 +1,7 @@
+Engine/dist/
+__pycache__/
+*.pyc
+.DS_Store
+xcuserdata/
+build/
+DerivedData/

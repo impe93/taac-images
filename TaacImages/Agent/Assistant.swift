@@ -1,0 +1,120 @@
+import Foundation
+
+/// The assistant's answer to the user's latest message.
+enum AssistantDecision: Equatable {
+    /// Talk: an answer or a follow-up question.
+    case reply(String)
+    /// Make an image.
+    case act(AssistantAction)
+}
+
+/// Runs the conversation on the local language model: it rewrites what the user asks into a prompt for
+/// the right image model and picks the pipeline by calling a tool, or asks when it needs more detail.
+struct Assistant {
+    let engine: Engine
+    let catalog: ModelCatalog
+
+    /// How many past messages the language model sees.
+    private static let historyLength = 12
+
+    func respond(
+        to conversation: Conversation,
+        using model: LanguageModel,
+        onProgress: @escaping (EngineProgress) -> Void = { _ in }
+    ) async throws -> AssistantDecision {
+        let operation = ChatOperation(
+            model: model.id,
+            messages: Self.messages(for: conversation, catalog: catalog),
+            tools: AssistantTools.definitions(styles: ImageStyle.allCases)
+        )
+        let result = try await engine.run(operation, onProgress: onProgress)
+        let text = result.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if let call = result.toolCall, let action = AssistantAction(toolCall: call) {
+            return .act(action)
+        }
+        guard !text.isEmpty else {
+            throw EngineError(message: "The assistant did not produce an answer. Try rephrasing your request.")
+        }
+        return .reply(text)
+    }
+
+    /// The chat as the language model sees it: instructions, recent turns, and the image state
+    /// stated right before the user's latest message.
+    static func messages(for conversation: Conversation, catalog: ModelCatalog) -> [ChatOperation.Message] {
+        var messages = [ChatOperation.Message(role: "system", content: systemPrompt(catalog: catalog))]
+        let recent = conversation.messages.suffix(historyLength)
+        for message in recent {
+            var content = message.text
+            if message.id == recent.last?.id, message.role == .user {
+                content = "\(state(of: conversation))\n\n\(content)"
+            }
+            messages.append(ChatOperation.Message(role: message.role.rawValue, content: content))
+        }
+        return messages
+    }
+
+    /// Which images exist, in the numbering the tools use.
+    static func state(of conversation: Conversation) -> String {
+        let canvas = conversation.selectedVersion.map { "image 0, on the canvas: \($0.description)" }
+            ?? "the canvas is empty (there is no image 0)"
+        let newUploads = Set(conversation.messages.last?.attachments.map(\.id) ?? [])
+        let uploads = conversation.attachments.enumerated().map { index, upload in
+            "image \(index + 1)" + (newUploads.contains(upload.id) ? " (uploaded with this message)" : "")
+        }
+        let uploadList = uploads.isEmpty ? "none" : uploads.joined(separator: ", ")
+        return "[Current images — \(canvas). Photos uploaded by the user: \(uploadList).]"
+    }
+
+    static func systemPrompt(catalog: ModelCatalog) -> String {
+        let styles = catalog.generationModels.flatMap { model in
+            model.styles.map { "- \($0.rawValue), for \($0.scope) (rendered by \(model.descriptor.name)): \(model.promptGuide)" }
+        }.sorted().joined(separator: "\n")
+
+        return """
+            You are the creative director inside TaacImage, a desktop app that creates and edits images with \
+            local AI models. You chat with the user and you operate the image models by calling tools.
+
+            ## How to answer
+            - When the request is clear enough to make a good image, call exactly one tool right away, \
+            with no text. Do not ask for confirmation and do not describe what you could do.
+            - When an essential detail is missing and a guess would probably miss what the user wants \
+            (no subject at all, or it is unclear which uploaded photo plays which role), ask one short \
+            question instead of calling a tool.
+            - When you write to the user, use one or two short sentences in the language they write in.
+            - Everything you write for the image models (prompt, instruction, target) is in English, \
+            whatever language the user writes in.
+
+            ## Images
+            - image 0 is the image on the canvas: the latest result, and what "it" or "the image" refers to.
+            - image 1, image 2, ... are the photos the user uploaded, numbered in upload order.
+            The current images are listed in brackets at the top of the user's latest message.
+
+            ## Choosing the tool
+            - generate_image: a new image from a description, or a change so large that starting over is better.
+            - edit_image: change something in an existing image and keep the rest: objects, clothes, colours, \
+            background, light, expression. Set `target` only when one object that is already in the image is \
+            recoloured, replaced or removed, and name that object ("the sweater", "the car"): only its region \
+            is repainted. Leave `target` out in every other case: when something new is added (the place \
+            where it goes is not a target), and when the whole image changes (light, time of day, weather, \
+            mood, colours, background).
+            - swap_face: put the face from an uploaded photo onto the person in another image.
+            - compose_images: build one image from several: a pose from one, an outfit from another, a person \
+            placed into a scene.
+
+            ## Prompts for generate_image
+            Choose the `style` the user is after; each style is rendered by a different model and needs its \
+            own kind of prompt:
+            \(styles)
+            Use photorealistic unless the user asks for another look. Turn a short wish into a complete, \
+            realistic scene: add plausible details the user left open, and never contradict what they said. \
+            Choose the aspect ratio that suits the subject: 3:4 or 9:16 for people and portraits, 4:3 or 16:9 \
+            for landscapes and scenes, 1:1 otherwise.
+
+            ## Instructions for edit_image and compose_images
+            One or two imperative English sentences that say exactly what changes and how the result should \
+            look. In compose_images name every input by its number ("the person from image 1 in the pose of \
+            image 2, wearing the outfit from image 3") and say which image provides the person's identity.
+            """
+    }
+}
