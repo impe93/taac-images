@@ -17,14 +17,16 @@ struct Assistant {
     /// How many past messages the language model sees.
     private static let historyLength = 12
 
+    /// `folder` holds the conversation's image files.
     func respond(
         to conversation: Conversation,
         using model: LanguageModel,
+        folder: URL,
         onProgress: @escaping (EngineProgress) -> Void = { _ in }
     ) async throws -> AssistantDecision {
         let operation = ChatOperation(
             model: model.id,
-            messages: Self.messages(for: conversation, catalog: catalog),
+            messages: Self.messages(for: conversation, catalog: catalog, folder: folder),
             tools: AssistantTools.definitions(styles: ImageStyle.allCases)
         )
         let result = try await engine.run(operation, onProgress: onProgress)
@@ -40,16 +42,27 @@ struct Assistant {
     }
 
     /// The chat as the language model sees it: instructions, recent turns, and the image state
-    /// stated right before the user's latest message.
-    static func messages(for conversation: Conversation, catalog: ModelCatalog) -> [ChatOperation.Message] {
-        var messages = [ChatOperation.Message(role: "system", content: systemPrompt(catalog: catalog))]
+    /// stated right before the user's latest message, which also shows it the uploaded photos.
+    static func messages(
+        for conversation: Conversation,
+        catalog: ModelCatalog,
+        folder: URL
+    ) -> [ChatOperation.Message] {
+        let photos = conversation.attachments.enumerated().map { index, upload in
+            ChatOperation.Photo(label: "image \(index + 1)", path: folder.appending(path: upload.fileName).path)
+        }
+        var messages = [
+            ChatOperation.Message(role: "system", content: systemPrompt(catalog: catalog, showsPhotos: !photos.isEmpty))
+        ]
         let recent = conversation.messages.suffix(historyLength)
         for message in recent {
             var content = message.text
+            var images: [ChatOperation.Photo]?
             if message.id == recent.last?.id, message.role == .user {
                 content = "\(state(of: conversation))\n\n\(content)"
+                images = photos.isEmpty ? nil : photos
             }
-            messages.append(ChatOperation.Message(role: message.role.rawValue, content: content))
+            messages.append(ChatOperation.Message(role: message.role.rawValue, content: content, images: images))
         }
         return messages
     }
@@ -66,10 +79,25 @@ struct Assistant {
         return "[Current images — \(canvas). Photos uploaded by the user: \(uploadList).]"
     }
 
-    static func systemPrompt(catalog: ModelCatalog) -> String {
+    /// The instructions. With `showsPhotos` they also say that the model sees the uploaded photos and
+    /// what it can take from them by looking; without, they are the same text as before it could see.
+    static func systemPrompt(catalog: ModelCatalog, showsPhotos: Bool) -> String {
         let styles = catalog.generationModels.flatMap { model in
             model.styles.map { "- \($0.rawValue), for \($0.scope) (rendered by \(model.descriptor.name)):\n\(rules(model.promptGuide))" }
         }.sorted().joined(separator: "\n")
+        let sight = showsPhotos
+            ? " You can see them: each one is shown right after its number at the top of the user's latest message."
+            : ""
+        let traits = showsPhotos
+            ? """
+
+                - A photo can also be only a reference for something words can carry: a build, a hairstyle, \
+                a kind of outfit, a pose, a palette, a mood. When the user wants a new image with such a trait \
+                and not that very person or object, look at the photo and call generate_image, describing \
+                the trait in the prompt as concretely as the rest of the scene. When the exact person, face, \
+                garment or object has to appear, words cannot carry it: use compose_images or swap_face.
+                """
+            : ""
 
         return """
             You are the creative director inside TaacImage, a desktop app that creates and edits images with \
@@ -87,7 +115,7 @@ struct Assistant {
 
             ## Images
             - image 0 is the image on the canvas: the latest result, and what "it" or "the image" refers to.
-            - image 1, image 2, ... are the photos the user uploaded, numbered in upload order.
+            - image 1, image 2, ... are the photos the user uploaded, numbered in upload order.\(sight)
             The current images are listed in brackets at the top of the user's latest message.
 
             ## Choosing the tool
@@ -100,7 +128,7 @@ struct Assistant {
             mood, colours, background).
             - swap_face: put the face from an uploaded photo onto the person in another image.
             - compose_images: build one image from several: a pose from one, an outfit from another, a person \
-            placed into a scene.
+            placed into a scene.\(traits)
 
             ## Prompts for generate_image
             Choose the `style` the user is after; each style is rendered by a different model and needs its \

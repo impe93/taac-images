@@ -20,6 +20,7 @@ from taac_engine.__main__ import Reporter
 from taac_engine.chat import marked_strings, no_reasoning, split_tool_call
 from taac_engine.images import _keep_untouched
 from taac_engine.pool import ModelPool
+from taac_engine.vision import with_image_parts
 
 
 class FakeTokenizer:
@@ -102,6 +103,28 @@ class SplitToolCallTests(unittest.TestCase):
         self.assertEqual(split_tool_call(text, FakeTokenizer, None), {"text": text})
 
 
+class ImagePartsTests(unittest.TestCase):
+    def test_photos_go_in_front_of_their_message_each_under_its_label(self):
+        shown, photos = with_image_parts([
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "Same build as image 2.", "images": [
+                {"label": "image 1", "path": "/one.png"},
+                {"label": "image 2", "path": "/two.png"},
+            ]},
+        ])
+        self.assertEqual(shown, [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": [
+                {"type": "text", "text": "image 1:"},
+                {"type": "image"},
+                {"type": "text", "text": "image 2:"},
+                {"type": "image"},
+                {"type": "text", "text": "Same build as image 2."},
+            ]},
+        ])
+        self.assertEqual(photos, ["/one.png", "/two.png"])
+
+
 class KeepUntouchedTests(unittest.TestCase):
     def setUp(self):
         random = np.random.default_rng(0)
@@ -147,6 +170,11 @@ class ModelPoolTests(unittest.TestCase):
         self.assertEqual(
             [self.pool.is_loaded(repo) for repo in ["a/one", "a/two", "a/three"]], [True, False, True]
         )
+
+    def test_the_forms_of_a_model_are_not_kept_together(self):
+        self.pool.get("a/one", lambda path: object())
+        self.pool.get("a/one", lambda path: object(), "vision")
+        self.assertEqual([self.pool.is_loaded("a/one"), self.pool.is_loaded("a/one", "vision")], [False, True])
 
 
 class ReporterTests(unittest.TestCase):

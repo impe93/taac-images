@@ -27,6 +27,15 @@ struct ChatOperation: EngineOperation {
     struct Message: Encodable, Equatable {
         let role: String
         let content: String
+        /// Photos the model looks at with this message. `nil` when the message is only text.
+        var images: [Photo]?
+    }
+
+    struct Photo: Encodable, Equatable {
+        /// What the text calls the photo: "image 1".
+        let label: String
+        /// Absolute path.
+        let path: String
     }
 }
 

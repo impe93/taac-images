@@ -20,6 +20,24 @@ struct EngineProtocolTests {
         #expect(request["steps"]?.int == 8)
     }
 
+    @Test func photosTravelWithTheirMessageAndTextAloneIsSentAsBefore() throws {
+        let operation = ChatOperation(
+            model: "chat-model",
+            messages: [
+                ChatOperation.Message(role: "system", content: "Be brief."),
+                ChatOperation.Message(
+                    role: "user", content: "Same build.", images: [ChatOperation.Photo(label: "image 1", path: "/a.png")]
+                ),
+            ],
+            tools: []
+        )
+        let request = try JSONDecoder().decode(JSONValue.self, from: EngineProcess.line(for: operation, id: "7"))
+        #expect(request["messages"] == [
+            ["role": "system", "content": "Be brief."],
+            ["role": "user", "content": "Same build.", "images": [["label": "image 1", "path": "/a.png"]]],
+        ])
+    }
+
     @Test func aToolCallKeepsTheArgumentNamesOfTheLanguageModel() throws {
         let json = #"{"text": "", "tool_call": {"name": "swap_face", "arguments": {"target_image": 0, "face_image": "1"}}}"#
         let result = try JSONDecoder().decode(EngineResult.self, from: Data(json.utf8))

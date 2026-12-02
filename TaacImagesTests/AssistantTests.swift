@@ -5,6 +5,7 @@ import Testing
 struct AssistantTests {
     private let catalog = ModelCatalog.standard
     private var languageModel: LanguageModel { catalog.languageModels[0] }
+    private let folder = URL(filePath: "/conversation")
 
     private func conversation(_ texts: String...) -> Conversation {
         var conversation = Conversation()
@@ -20,7 +21,7 @@ struct AssistantTests {
             "prompt": "A red fox in the snow", "style": "photorealistic", "aspect_ratio": "4:3",
         ])
         let decision = try await Assistant(engine: engine, catalog: catalog)
-            .respond(to: conversation("Una volpe rossa"), using: languageModel)
+            .respond(to: conversation("Una volpe rossa"), using: languageModel, folder: folder)
 
         #expect(decision == .act(.generate(prompt: "A red fox in the snow", style: .photorealistic, aspectRatio: .landscape)))
         let request = try #require(engine.operations(of: ChatOperation.self).first)
@@ -32,14 +33,14 @@ struct AssistantTests {
         let engine = FakeEngine()
         engine.results["chat"] = EngineResult(text: " What should the image show? ")
         let decision = try await Assistant(engine: engine, catalog: catalog)
-            .respond(to: conversation("Make an image"), using: languageModel)
+            .respond(to: conversation("Make an image"), using: languageModel, folder: folder)
         #expect(decision == .reply("What should the image show?"))
     }
 
     @Test func anEmptyAnswerIsAnError() async {
         let assistant = Assistant(engine: FakeEngine(), catalog: catalog)
         await #expect(throws: EngineError.self) {
-            try await assistant.respond(to: conversation("Hello"), using: languageModel)
+            try await assistant.respond(to: conversation("Hello"), using: languageModel, folder: folder)
         }
     }
 
@@ -52,7 +53,7 @@ struct AssistantTests {
             ChatMessage(role: .user, text: "Use this face", attachments: [Attachment(fileName: "face.png")])
         )
 
-        let messages = Assistant.messages(for: conversation, catalog: catalog)
+        let messages = Assistant.messages(for: conversation, catalog: catalog, folder: folder)
         #expect(messages.map(\.role) == ["system", "user", "assistant", "user"])
         #expect(messages[1].content == "A fox")
         #expect(messages[3].content == """
@@ -63,6 +64,27 @@ struct AssistantTests {
             """)
     }
 
+    @Test func theLatestMessageShowsEveryUploadedPhoto() {
+        var conversation = conversation("Use this face", "Which person should get it?")
+        conversation.messages[0].attachments = [Attachment(fileName: "face.png")]
+        conversation.messages.append(
+            ChatMessage(role: .user, text: "The one in this photo", attachments: [Attachment(fileName: "group.png")])
+        )
+
+        let messages = Assistant.messages(for: conversation, catalog: catalog, folder: folder)
+        #expect(messages.map(\.images) == [nil, nil, nil, [
+            ChatOperation.Photo(label: "image 1", path: "/conversation/face.png"),
+            ChatOperation.Photo(label: "image 2", path: "/conversation/group.png"),
+        ]])
+        #expect(messages[0].content == Assistant.systemPrompt(catalog: catalog, showsPhotos: true))
+    }
+
+    @Test func withoutUploadsNothingIsShown() {
+        let messages = Assistant.messages(for: conversation("A fox"), catalog: catalog, folder: folder)
+        #expect(messages.allSatisfy { $0.images == nil })
+        #expect(messages[0].content == Assistant.systemPrompt(catalog: catalog, showsPhotos: false))
+    }
+
     @Test func anEmptyCanvasIsStated() {
         #expect(Assistant.state(of: conversation("A fox")).contains("the canvas is empty"))
     }
@@ -71,24 +93,33 @@ struct AssistantTests {
         let texts = (1...30).map { "Message \($0)" }
         var conversation = Conversation()
         conversation.messages = texts.map { ChatMessage(role: .user, text: $0) }
-        let messages = Assistant.messages(for: conversation, catalog: catalog)
+        let messages = Assistant.messages(for: conversation, catalog: catalog, folder: folder)
         #expect(messages.count == 13)
         #expect(messages.last?.content.hasSuffix("Message 30") == true)
     }
 
     @Test func theInstructionsDescribeEveryStyleAndItsModel() {
-        let prompt = Assistant.systemPrompt(catalog: catalog)
+        let prompt = Assistant.systemPrompt(catalog: catalog, showsPhotos: false)
         #expect(prompt.contains("- photorealistic, for photographs"))
         #expect(prompt.contains("- illustration, for anime, manga"))
         #expect(prompt.contains("Anima Turbo"))
     }
 
     @Test func theInstructionsListEveryModelsPromptRules() {
-        let prompt = Assistant.systemPrompt(catalog: catalog)
+        let prompt = Assistant.systemPrompt(catalog: catalog, showsPhotos: false)
         let guides = catalog.generationModels.map(\.promptGuide) + [catalog.editModel.promptGuide]
         for rule in guides.flatMap({ $0.split(separator: "\n") }) {
             #expect(prompt.contains("  - \(rule)\n"))
         }
         #expect(prompt.contains("carried out by \(catalog.editModel.descriptor.name)"))
+    }
+
+    @Test func theInstructionsMentionSightOnlyWhenPhotosAreShown() {
+        let blind = Assistant.systemPrompt(catalog: catalog, showsPhotos: false)
+        let sighted = Assistant.systemPrompt(catalog: catalog, showsPhotos: true)
+        #expect(!blind.contains("You can see them"))
+        #expect(sighted.contains("numbered in upload order. You can see them"))
+        #expect(sighted.contains("placed into a scene.\n- A photo can also be only a reference"))
+        #expect(sighted.count > blind.count)
     }
 }

@@ -132,7 +132,8 @@ final class AppModel {
 
             let report: (EngineProgress) -> Void = { [weak self] in self?.activity = $0 }
             let assistant = Assistant(engine: engine, catalog: catalog)
-            switch try await assistant.respond(to: conversation, using: languageModel, onProgress: report) {
+            let folder = store.folder(for: id)
+            switch try await assistant.respond(to: conversation, using: languageModel, folder: folder, onProgress: report) {
             case .reply(let reply):
                 store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: reply)) }
 

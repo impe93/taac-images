@@ -19,33 +19,43 @@ class ModelPool:
 
     A model's footprint is estimated from its size on disk. When loading one would push the total past
     the machine's memory minus `RESERVE`, the least recently used models are released first.
+
+    A repository can be loaded in more than one `form`: the language model with and without its image
+    input. The forms hold the same weights, so loading one releases the others.
     """
 
     def __init__(self, folder: Path):
         self.folder = folder
         self._budget = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") - RESERVE
-        self._loaded: dict[str, tuple[object, int]] = {}  # repo -> (model, bytes), least recently used first
+        # (repo, form) -> (model, bytes), least recently used first
+        self._loaded: dict[tuple[str, str], tuple[object, int]] = {}
 
     def path(self, repo: str) -> Path:
         """Where a repository's files live: `<models>/<owner>--<name>`."""
         return self.folder / repo.replace("/", "--")
 
-    def is_loaded(self, repo: str) -> bool:
-        return repo in self._loaded
+    def is_loaded(self, repo: str, form: str = "") -> bool:
+        return (repo, form) in self._loaded
 
-    def get(self, repo: str, load: Callable[[Path], object]):
-        """The loaded model for `repo`, loading it with `load(path)` on first use."""
-        if repo in self._loaded:
-            self._loaded[repo] = self._loaded.pop(repo)  # now the most recently used
-            return self._loaded[repo][0]
+    def get(self, repo: str, load: Callable[[Path], object], form: str = ""):
+        """The loaded model for `repo` in `form`, loading it with `load(path)` on first use."""
+        key = (repo, form)
+        if key in self._loaded:
+            self._loaded[key] = self._loaded.pop(key)  # now the most recently used
+            return self._loaded[key][0]
 
         path = self.path(repo)
         size = int(FOOTPRINT * sum(file.stat().st_size for file in path.rglob("*") if file.is_file()))
+        for other in [loaded for loaded in self._loaded if loaded[0] == repo]:
+            self._release(other)
         while self._loaded and size + sum(used for _, used in self._loaded.values()) > self._budget:
-            del self._loaded[next(iter(self._loaded))]
-            gc.collect()
-            mx.clear_cache()
+            self._release(next(iter(self._loaded)))
 
         model = load(path)
-        self._loaded[repo] = (model, size)
+        self._loaded[key] = (model, size)
         return model
+
+    def _release(self, key: tuple[str, str]) -> None:
+        del self._loaded[key]
+        gc.collect()
+        mx.clear_cache()

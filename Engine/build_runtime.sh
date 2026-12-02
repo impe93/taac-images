@@ -10,7 +10,8 @@ RUNTIME=dist/runtime
 STAMP="$RUNTIME/.requirements"
 
 # Up to date when the runtime was built from the current requirements.
-if [ -f "$STAMP" ] && cmp -s requirements.txt "$STAMP"; then
+REQUIREMENTS="requirements.txt requirements-nodeps.txt"
+if [ -f "$STAMP" ] && cat $REQUIREMENTS | cmp -s - "$STAMP"; then
     exit 0
 fi
 
@@ -26,6 +27,10 @@ rm -rf dist/install
 PYTHON="$RUNTIME/bin/python3"
 "$UV" pip install --python "$PYTHON" --break-system-packages -r requirements.txt
 
+# mlx-vlm lets the language model look at photos. What the engine uses of it runs on the packages
+# installed above; its own dependencies serve its server, audio and training tools.
+"$UV" pip install --python "$PYTHON" --break-system-packages --no-deps -r requirements-nodeps.txt
+
 # PyTorch comes along as a dependency but only reads PyTorch-format weights, which the app never
 # downloads. Without it the runtime is half the size and the engine starts in a fraction of the time.
 "$UV" pip uninstall --python "$PYTHON" --break-system-packages torch sympy mpmath networkx
@@ -33,4 +38,4 @@ PYTHON="$RUNTIME/bin/python3"
 # Bytecode is compiled once here: the runtime is read-only inside the app.
 "$PYTHON" -m compileall -q --invalidation-mode unchecked-hash "$RUNTIME/lib" || true
 
-cp requirements.txt "$STAMP"
+cat $REQUIREMENTS > "$STAMP"

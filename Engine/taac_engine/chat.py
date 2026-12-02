@@ -5,6 +5,8 @@ from mlx_lm import load, stream_generate
 from mlx_lm.sample_utils import make_logits_processors, make_sampler
 
 MAX_TOKENS = 1024
+# How the next token is drawn, as `make_sampler` takes it.
+SAMPLING = {"temp": 0.7, "top_p": 0.95, "top_k": 64}
 # What Gemma writes on both sides of a string argument in a tool call.
 STRING_MARK = '<|"|>'
 # How many of the latest tokens are read to tell that a string argument is about to start.
@@ -18,7 +20,17 @@ def warm(request: dict, report, pool) -> dict:
 
 
 def chat(request: dict, report, pool) -> dict:
-    """Runs `messages` through the model. Returns its `text` and, if it called one, the `tool_call`."""
+    """Runs `messages` through the model. Returns its `text` and, if it called one, the `tool_call`.
+
+    A message may carry `images`: photos the model looks at, each with the `label` the text calls it by
+    and its `path`.
+    """
+    if any(message.get("images") for message in request["messages"]):
+        # Imported on first use: most conversations have no photos, and the engine starts faster without it.
+        from . import vision
+
+        return vision.chat(request, report, pool)
+
     if not pool.is_loaded(request["model"]):
         report.progress("loading")
     model, tokenizer = pool.get(request["model"], lambda path: load(str(path)))
@@ -35,7 +47,7 @@ def chat(request: dict, report, pool) -> dict:
             tokenizer,
             prompt,
             max_tokens=MAX_TOKENS,
-            sampler=make_sampler(temp=0.7, top_p=0.95, top_k=64),
+            sampler=make_sampler(**SAMPLING),
             logits_processors=no_reasoning(tokenizer) + marked_strings(tokenizer, tools),
         )
     )
