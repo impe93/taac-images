@@ -17,9 +17,12 @@ enum AspectRatio: String, CaseIterable, Codable {
         case .wide: PixelSize(width: 1344, height: 768)
         }
     }
+
+    /// Width over height, to tell ratios apart by how they look.
+    var shape: Double { Double(size.width) / Double(size.height) }
 }
 
-struct PixelSize: Equatable {
+struct PixelSize: Equatable, Codable {
     let width: Int
     let height: Int
 
@@ -31,6 +34,14 @@ struct PixelSize: Equatable {
         }
         return PixelSize(width: side(width), height: side(height))
     }
+
+    /// The standard ratio this shape is closest to, for showing it next to its dimensions.
+    var aspectRatio: AspectRatio {
+        let shape = Double(width) / Double(height)
+        return AspectRatio.allCases.min { abs($0.shape - shape) < abs($1.shape - shape) } ?? .square
+    }
+
+    private var shape: Double { Double(width) / Double(height) }
 }
 
 /// What the assistant decided to do, decoded from the language model's tool call.

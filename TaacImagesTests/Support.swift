@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 final class FakeEngine: Engine {
     /// The result of each kind of operation, by its name; operations not listed succeed with an empty result.
     var results: [String: EngineResult] = [:]
+    /// Results served one per operation, in order, ahead of `results`: how a turn that runs
+    /// several operations — naming a conversation, then answering it — is scripted.
+    var script: [EngineResult] = []
     /// When set, every operation fails with it.
     var error: Error?
     private(set) var operations: [any EngineOperation] = []
@@ -19,6 +22,7 @@ final class FakeEngine: Engine {
     ) async throws -> EngineResult {
         operations.append(operation)
         if let error { throw error }
+        if !script.isEmpty { return script.removeFirst() }
         return results[type(of: operation).name] ?? EngineResult()
     }
 
@@ -54,6 +58,11 @@ enum Fixture {
 
     static func toolCall(_ name: String, _ arguments: JSONValue) -> EngineResult {
         EngineResult(toolCall: EngineResult.ToolCall(name: name, arguments: arguments))
+    }
+
+    /// What the engine answers the naming turn with: the JSON object the namer asks for.
+    static func names(title: String, summary: String) -> EngineResult {
+        EngineResult(text: "{\"title\": \"\(title)\", \"description\": \"\(summary)\"}")
     }
 
     /// An app model on a fake engine, with nothing on disk and its own preferences.

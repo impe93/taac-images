@@ -46,9 +46,12 @@ enum Theme {
         static let versionThumbnail = CGSize(width: 33, height: 45)
         /// Height of the message field and diameter of the round buttons.
         static let control: CGFloat = 32
+        /// Height of the image preview in the conversation details.
+        static let preview: CGFloat = 148
     }
 
     static let body = Font.system(size: 13)
+    static let heading = Font.system(size: 15, weight: .semibold)
     static let title = Font.system(size: 22, weight: .semibold)
 }
 

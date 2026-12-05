@@ -139,4 +139,28 @@ struct PipelinePlannerTests {
         let plan = try plan(.edit(instruction: "Turn the sky in image 0 overcast.", target: nil, image: 0), for: conversation(uploads: 1))
         #expect(try edit(plan).prompt == "Turn the sky in the image overcast. Keep everything else in the image exactly the same.")
     }
+
+    @Test func thePlanCarriesTheRequestAndItsShape() throws {
+        let plan = try plan(.generate(prompt: "A fox", style: .photorealistic, aspectRatio: .wide), for: Conversation())
+        #expect(plan.prompt == "A fox")
+        #expect(plan.inputFiles.isEmpty)
+        #expect(plan.size == PixelSize(width: 1344, height: 768))
+    }
+
+    @Test func anEditPlansKeepsWhatItReads() throws {
+        let plan = try plan(.edit(instruction: "Make the sweater red.", target: "the sweater", image: 0), for: conversation())
+        #expect(plan.prompt == "Make the sweater red.")
+        #expect(plan.inputFiles == ["canvas.png"])
+        #expect(plan.size == PixelSize(width: 896, height: 1152))
+    }
+
+    @Test func aCompositionPlansKeepsItsInputsInTheAskedOrder() throws {
+        let plan = try plan(
+            .compose(instruction: "The person from image 2 in the pose of image 0.", images: [2, 0], aspectRatio: .wide),
+            for: conversation(uploads: 2)
+        )
+        #expect(plan.prompt == "The person from image 2 in the pose of image 0.")
+        #expect(plan.inputFiles == ["upload-2.png", "canvas.png"])
+        #expect(plan.size == PixelSize(width: 1344, height: 768))
+    }
 }

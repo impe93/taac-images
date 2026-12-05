@@ -73,19 +73,3 @@ struct Composer: View {
         Task { await model.send(text) }
     }
 }
-
-private struct RoundButton: View {
-    let title: String
-    let systemImage: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(title, systemImage: systemImage, action: action)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .frame(width: Theme.Size.control, height: Theme.Size.control)
-            .surface(cornerRadius: Theme.Size.control / 2)
-            .contentShape(.circle)
-            .help(title)
-    }
-}

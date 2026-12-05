@@ -55,6 +55,26 @@ struct StoredImage: View {
     }
 }
 
+/// A round icon button resting on a surface, as wide as the message field.
+/// The whole pill is the button's label, so every pixel of it answers a click — a plain
+/// button only hits its label, and a frame around one would leave the surface dead.
+struct RoundButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .frame(width: Theme.Size.control, height: Theme.Size.control)
+                .surface(cornerRadius: Theme.Size.control / 2)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .help(title)
+    }
+}
+
 /// A fixed-size, cropped preview of an image file.
 struct Thumbnail: View {
     let url: URL?

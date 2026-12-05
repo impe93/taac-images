@@ -103,6 +103,28 @@ final class AppModel {
         draftImages += urls.filter { UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true }
     }
 
+    /// Records the seed typed in the conversation's details. Only a locked seed is reused by
+    /// generations; an empty seed lifts the lock, so every generation draws its own.
+    func setSeed(_ seed: Int?, locked: Bool, for conversationID: UUID) {
+        store.update(conversationID) {
+            $0.fixedSeed = seed
+            $0.seedLocked = locked && seed != nil
+        }
+    }
+
+    /// Undoes the last generation of a conversation: its version and file go, and the canvas
+    /// shows the version before it — or falls back to the uploads when none is left.
+    func rollbackLastGeneration(of conversationID: UUID) {
+        guard let last = store.conversations.first(where: { $0.id == conversationID })?.versions.last else { return }
+        store.update(conversationID) { conversation in
+            conversation.versions.removeLast()
+            if conversation.selectedVersionID == last.id {
+                conversation.selectedVersionID = conversation.versions.last?.id
+            }
+        }
+        try? FileManager.default.removeItem(at: store.folder(for: conversationID).appending(path: last.fileName))
+    }
+
     /// Starts the engine and loads the language model, so the first answer comes without the wait.
     func warmUp() async {
         guard let languageModel, !isBusy else { return }
@@ -130,6 +152,11 @@ final class AppModel {
             store.update(id) { $0.messages.append(ChatMessage(role: .user, text: text, attachments: attachments)) }
             guard let conversation = store.selected else { return }
 
+            // The conversation is named from its first message before the assistant processes it.
+            if conversation.shortTitle == nil {
+                try await name(conversation, text, using: languageModel)
+            }
+
             let report: (EngineProgress) -> Void = { [weak self] in self?.activity = $0 }
             let assistant = Assistant(engine: engine, catalog: catalog)
             let folder = store.folder(for: id)
@@ -139,20 +166,29 @@ final class AppModel {
 
             case .act(let action):
                 let fileName = "image-\(UUID().uuidString).png"
+                // The locked seed, when the user fixed one; otherwise a fresh one per generation.
+                let seed = (conversation.seedLocked ? conversation.fixedSeed : nil) ?? Int.random(in: 0..<1_000_000_000)
                 let planner = PipelinePlanner(catalog: catalog, imageSize: ConversationStore.pixelSize)
                 let plan = try planner.plan(
                     action,
                     for: conversation,
                     folder: store.folder(for: id),
                     output: store.folder(for: id).appending(path: fileName),
-                    seed: Int.random(in: 0..<1_000_000_000)
+                    seed: seed
                 )
                 activity = EngineProgress(stage: .loading, fraction: nil)
                 switch plan.step {
                 case .generate(let operation): _ = try await engine.run(operation, onProgress: report)
                 case .edit(let operation): _ = try await engine.run(operation, onProgress: report)
                 }
-                let version = ImageVersion(fileName: fileName, description: plan.description)
+                let version = ImageVersion(
+                    fileName: fileName,
+                    description: plan.description,
+                    prompt: plan.prompt,
+                    seed: seed,
+                    size: plan.size,
+                    inputFiles: plan.inputFiles
+                )
                 store.update(id) {
                     $0.versions.append(version)
                     $0.selectedVersionID = version.id
@@ -163,6 +199,22 @@ final class AppModel {
             store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: "Stopped.")) }
         } catch {
             store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: error.localizedDescription)) }
+        }
+    }
+
+    /// Gives the conversation its short title and description. A naming failure must not lose the
+    /// request — the sidebar falls back to the message itself — but a stop ends the turn.
+    private func name(_ conversation: Conversation, _ text: String, using languageModel: LanguageModel) async throws {
+        do {
+            let titles = try await ConversationNamer(engine: engine).titles(for: text, using: languageModel)
+            store.update(conversation.id) {
+                $0.shortTitle = titles.title
+                $0.shortDescription = titles.summary
+            }
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            // Leave the fallback title in place.
         }
     }
 

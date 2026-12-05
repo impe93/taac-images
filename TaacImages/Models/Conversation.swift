@@ -8,6 +8,14 @@ struct Conversation: Identifiable, Codable, Equatable {
     var versions: [ImageVersion] = []
     /// The version shown on the canvas, and the one edits apply to.
     var selectedVersionID: UUID?
+    /// The short name the language model gave the conversation, set from its first message.
+    var shortTitle: String?
+    /// The one-line description the language model wrote under the title.
+    var shortDescription: String?
+    /// The seed the user picked for this conversation's generations, once they typed one.
+    var fixedSeed: Int?
+    /// Whether generations reuse `fixedSeed` instead of drawing a new seed each time.
+    var seedLocked: Bool = false
 
     var selectedVersion: ImageVersion? {
         versions.first { $0.id == selectedVersionID }
@@ -23,9 +31,25 @@ struct Conversation: Identifiable, Codable, Equatable {
         selectedVersion?.fileName ?? attachments.last?.fileName
     }
 
-    /// Shown in the sidebar: the first thing the user asked for.
+    /// Shown in the sidebar: the generated title, or the first thing the user asked for.
     var title: String {
-        messages.first { $0.role == .user && !$0.text.isEmpty }?.text ?? "New image"
+        shortTitle ?? messages.first { $0.role == .user && !$0.text.isEmpty }?.text ?? "New image"
+    }
+}
+
+extension Conversation {
+    /// Conversations stored before titles, descriptions and seeds existed decode with them missing.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        createdAt = try fields.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        messages = try fields.decodeIfPresent([ChatMessage].self, forKey: .messages) ?? []
+        versions = try fields.decodeIfPresent([ImageVersion].self, forKey: .versions) ?? []
+        selectedVersionID = try fields.decodeIfPresent(UUID.self, forKey: .selectedVersionID)
+        shortTitle = try fields.decodeIfPresent(String.self, forKey: .shortTitle)
+        shortDescription = try fields.decodeIfPresent(String.self, forKey: .shortDescription)
+        fixedSeed = try fields.decodeIfPresent(Int.self, forKey: .fixedSeed)
+        seedLocked = try fields.decodeIfPresent(Bool.self, forKey: .seedLocked) ?? false
     }
 }
 
@@ -53,4 +77,26 @@ struct ImageVersion: Identifiable, Codable, Equatable {
     let fileName: String
     /// What the image shows, in English: fed back to the language model on later turns.
     let description: String
+    /// The prompt or instruction the generation was asked to carry out.
+    var prompt: String = ""
+    /// The seed it was rendered with. `nil` for versions stored before seeds were kept.
+    var seed: Int?
+    /// The pixel size it was rendered at. `nil` for versions stored before sizes were kept.
+    var size: PixelSize?
+    /// The images it read — uploads or the image it edited — as file names in the conversation folder.
+    var inputFiles: [String] = []
+}
+
+extension ImageVersion {
+    /// Versions stored before `prompt`, `seed`, `size` and `inputFiles` existed decode with them missing.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        fileName = try fields.decode(String.self, forKey: .fileName)
+        description = try fields.decode(String.self, forKey: .description)
+        prompt = try fields.decodeIfPresent(String.self, forKey: .prompt) ?? ""
+        seed = try fields.decodeIfPresent(Int.self, forKey: .seed)
+        size = try fields.decodeIfPresent(PixelSize.self, forKey: .size)
+        inputFiles = try fields.decodeIfPresent([String].self, forKey: .inputFiles) ?? []
+    }
 }

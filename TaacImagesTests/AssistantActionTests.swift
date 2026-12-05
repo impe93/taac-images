@@ -64,4 +64,12 @@ struct AssistantActionTests {
         #expect(PixelSize(width: 4000, height: 3000).fittedToModel == PixelSize(width: 1184, height: 896))
         #expect(PixelSize(width: 896, height: 1152).fittedToModel == PixelSize(width: 896, height: 1152))
     }
+
+    @Test func theClosestStandardRatioNamesAShapesDimensions() {
+        #expect(PixelSize(width: 1024, height: 1024).aspectRatio == .square)
+        #expect(PixelSize(width: 896, height: 1152).aspectRatio == .portrait)
+        #expect(PixelSize(width: 1344, height: 768).aspectRatio == .wide)
+        // An upload's own shape falls to the closest standard ratio.
+        #expect(PixelSize(width: 640, height: 480).aspectRatio == .landscape)
+    }
 }

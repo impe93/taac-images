@@ -59,4 +59,60 @@ struct ConversationStoreTests {
         conversation.selectedVersionID = version.id
         #expect(conversation.canvasFileName == "version.png")
     }
+
+    @Test func titlesAndSeedsSurviveARestart() throws {
+        let root = Fixture.folder()
+        let store = ConversationStore(root: root)
+        let id = store.create().id
+        store.update(id) {
+            $0.shortTitle = "Manga fox"
+            $0.shortDescription = "A manga-style fox"
+            $0.fixedSeed = 4242
+            $0.seedLocked = true
+            $0.versions.append(ImageVersion(
+                fileName: "image.png", description: "A fox", prompt: "A fox",
+                seed: 4242, size: PixelSize(width: 1024, height: 1024), inputFiles: ["upload.png"]
+            ))
+        }
+
+        let reopened = ConversationStore(root: root)
+        let conversation = try #require(reopened.conversations.first)
+        #expect(conversation.shortTitle == "Manga fox")
+        #expect(conversation.shortDescription == "A manga-style fox")
+        #expect(conversation.fixedSeed == 4242)
+        #expect(conversation.seedLocked)
+        let version = try #require(conversation.versions.first)
+        #expect(version.prompt == "A fox")
+        #expect(version.seed == 4242)
+        #expect(version.size == PixelSize(width: 1024, height: 1024))
+        #expect(version.inputFiles == ["upload.png"])
+    }
+
+    @Test func conversationsStoredBeforeTitlesAndSeedsStillLoad() throws {
+        let root = Fixture.folder()
+        let id = UUID()
+        let versionID = UUID()
+        let folder = root.appending(path: id.uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The shape conversation.json had before titles, descriptions and seeds existed.
+        let json = """
+            {"id": "\(id.uuidString)",
+             "messages": [{"id": "\(UUID().uuidString)", "role": "user", "text": "A red fox", "attachments": []}],
+             "versions": [{"id": "\(versionID.uuidString)", "fileName": "image.png", "description": "A fox"}],
+             "selectedVersionID": "\(versionID.uuidString)"}
+            """
+        try #require(json.data(using: .utf8)).write(to: folder.appending(path: "conversation.json"))
+
+        let store = ConversationStore(root: root)
+        let conversation = try #require(store.conversations.first)
+        #expect(conversation.shortTitle == nil)
+        #expect(conversation.shortDescription == nil)
+        #expect(conversation.fixedSeed == nil)
+        #expect(conversation.seedLocked == false)
+        let version = try #require(conversation.versions.first)
+        #expect(version.prompt == "")
+        #expect(version.seed == nil)
+        #expect(version.size == nil)
+        #expect(version.inputFiles.isEmpty)
+    }
 }

@@ -10,6 +10,18 @@ struct PipelinePlan: Equatable {
     let step: PipelineStep
     /// What the resulting image shows; stored with the version for later turns.
     let description: String
+    /// The request as it was written for the image models, shown beside the result in the sidebar.
+    let prompt: String
+    /// The images the generation reads — uploads or the image it edits — as file names in the folder.
+    let inputFiles: [String]
+
+    /// The pixel size the generation renders at.
+    var size: PixelSize {
+        switch step {
+        case .generate(let operation): PixelSize(width: operation.width, height: operation.height)
+        case .edit(let operation): PixelSize(width: operation.width, height: operation.height)
+        }
+    }
 }
 
 enum PipelineError: LocalizedError, Equatable {
@@ -36,6 +48,7 @@ struct PipelinePlanner {
 
     /// An image the plan reads: where it is and what is known about its content.
     private struct Source {
+        let fileName: String
         let url: URL
         let description: String
     }
@@ -51,13 +64,14 @@ struct PipelinePlanner {
             if number == 0 {
                 guard let fileName = conversation.canvasFileName else { throw PipelineError.noImageToEdit }
                 return Source(
+                    fileName: fileName,
                     url: folder.appending(path: fileName),
                     description: conversation.selectedVersion?.description ?? "A photo uploaded by the user"
                 )
             }
             guard conversation.attachments.indices.contains(number - 1) else { throw PipelineError.unknownImage(number) }
             let upload = conversation.attachments[number - 1]
-            return Source(url: folder.appending(path: upload.fileName), description: "A photo uploaded by the user")
+            return Source(fileName: upload.fileName, url: folder.appending(path: upload.fileName), description: "A photo uploaded by the user")
         }
 
         func edit(prompt: String, sources: [Source], maskTarget: String?, size: PixelSize) -> PipelineStep {
@@ -93,7 +107,9 @@ struct PipelinePlanner {
                     seed: seed,
                     output: output.path
                 )),
-                description: prompt
+                description: prompt,
+                prompt: prompt,
+                inputFiles: []
             )
 
         case .edit(let instruction, let target, let image):
@@ -105,7 +121,9 @@ struct PipelinePlanner {
                     maskTarget: target,
                     size: outputSize(matching: base)
                 ),
-                description: "\(base.description). Then edited: \(instruction)"
+                description: "\(base.description). Then edited: \(instruction)",
+                prompt: instruction,
+                inputFiles: [base.fileName]
             )
 
         case .swapFace(let targetImage, let faceImage):
@@ -124,7 +142,9 @@ struct PipelinePlanner {
                     maskTarget: "the person's face",
                     size: outputSize(matching: base)
                 ),
-                description: "\(base.description). The face was replaced with the face from an uploaded photo."
+                description: "\(base.description). The face was replaced with the face from an uploaded photo.",
+                prompt: "The face from image \(faceImage) on the person in image \(targetImage).",
+                inputFiles: [base.fileName, face.fileName]
             )
 
         case .compose(let instruction, let images, let aspectRatio):
@@ -137,7 +157,9 @@ struct PipelinePlanner {
                     maskTarget: nil,
                     size: aspectRatio?.size ?? outputSize(matching: sources[0])
                 ),
-                description: "A composition of \(sources.count) images: \(instruction)"
+                description: "A composition of \(sources.count) images: \(instruction)",
+                prompt: instruction,
+                inputFiles: sources.map(\.fileName)
             )
         }
     }
