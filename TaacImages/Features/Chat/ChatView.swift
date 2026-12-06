@@ -12,7 +12,9 @@ struct ChatView: View {
                         ForEach(conversation.messages) { message in
                             MessageView(message: message, folder: model.store.folder(for: conversation.id))
                         }
-                        if let activity = model.selectedActivity {
+                        if model.workingOn == conversation.id, !model.timeline.steps.isEmpty {
+                            StepsView(steps: model.timeline.steps)
+                        } else if let activity = model.selectedActivity {
                             ActivityView(progress: activity)
                         }
                     }
@@ -63,9 +65,92 @@ private struct MessageView: View {
             .frame(maxWidth: Theme.Size.bubbleWidth, alignment: .trailing)
             .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
-            Text(message.text)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+                Text(message.text)
+                    .textSelection(.enabled)
+                if !message.steps.isEmpty {
+                    TurnSummary(steps: message.steps)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// The collapsed record under an assistant message: one line that opens into what the app did.
+private struct TurnSummary: View {
+    let steps: [TimelineStep]
+    @State private var isOpen = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+            Button {
+                isOpen.toggle()
+            } label: {
+                HStack(spacing: Theme.Spacing.xSmall) {
+                    Text("What I did")
+                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                }
+            }
+            .buttonStyle(.plain)
+            .font(Theme.caption)
+            .foregroundStyle(Theme.Palette.secondaryText)
+
+            if isOpen {
+                StepsView(steps: steps)
+                    .padding(Theme.Spacing.medium)
+                    .surface(Theme.Palette.surface, cornerRadius: Theme.Radius.thumbnail)
+            }
+        }
+    }
+}
+
+/// A turn's steps in order, each with its state.
+private struct StepsView: View {
+    let steps: [TimelineStep]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+            ForEach(steps) { step in
+                TimelineRow(step: step)
+            }
+        }
+    }
+}
+
+/// One step: what was done, and how far it got while it ran.
+private struct TimelineRow: View {
+    let step: TimelineStep
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.small) {
+            icon
+                .frame(width: 12)
+            Text(step.text)
+            Spacer(minLength: 0)
+            if let fraction = step.fraction {
+                ProgressView(value: fraction)
+                    .frame(width: 60)
+            } else if let stageText = step.stageText {
+                Text(stageText)
+            }
+        }
+        .font(Theme.caption)
+        .foregroundStyle(Theme.Palette.secondaryText)
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        switch step.status {
+        case .running:
+            ProgressView()
+                .controlSize(.mini)
+        case .done:
+            Image(systemName: "checkmark")
+        case .stopped:
+            Image(systemName: "hand.raised.fill")
+        case .failed:
+            Image(systemName: "exclamationmark")
         }
     }
 }
@@ -77,7 +162,7 @@ struct ActivityView: View {
     var body: some View {
         HStack(spacing: Theme.Spacing.small) {
             if let fraction = progress.fraction {
-                Text(title)
+                Text(progress.stage.title)
                 ProgressView(value: fraction)
                     .frame(width: 80)
                 Text(fraction, format: .percent.precision(.fractionLength(0)))
@@ -85,18 +170,9 @@ struct ActivityView: View {
             } else {
                 ProgressView()
                     .controlSize(.small)
-                Text(title)
+                Text(progress.stage.title)
             }
         }
         .foregroundStyle(Theme.Palette.secondaryText)
-    }
-
-    private var title: String {
-        switch progress.stage {
-        case .downloading: "Downloading the model…"
-        case .loading: "Loading the model…"
-        case .thinking: "Thinking…"
-        case .rendering: "Rendering…"
-        }
     }
 }

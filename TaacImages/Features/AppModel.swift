@@ -14,6 +14,8 @@ final class AppModel {
     private(set) var activity: EngineProgress?
     /// The conversation the engine is working for.
     private(set) var workingOn: UUID?
+    /// The steps of the turn being sent, shown live; they land on the message when it is appended.
+    private(set) var timeline = TurnTimeline()
     /// Photos the user attached to the message being written.
     var draftImages: [URL] = []
     /// The language model that runs the chat; chosen during onboarding, changeable in Settings.
@@ -142,9 +144,11 @@ final class AppModel {
         draftImages = []
         workingOn = id
         activity = EngineProgress(stage: .thinking, fraction: nil)
+        timeline.reset()
         defer {
             activity = nil
             workingOn = nil
+            timeline.reset()
         }
 
         do {
@@ -153,18 +157,26 @@ final class AppModel {
             guard let conversation = store.selected else { return }
 
             // The conversation is named from its first message before the assistant processes it.
-            if conversation.shortTitle == nil {
-                try await name(conversation, text, using: languageModel)
+            if conversation.shortTitle == nil, let title = try await name(conversation, text, using: languageModel) {
+                timeline.finish("Named this conversation “\(title)”")
             }
 
-            let report: (EngineProgress) -> Void = { [weak self] in self?.activity = $0 }
+            timeline.begin("Thinking about your request")
+            let report: (EngineProgress) -> Void = { [weak self] in
+                self?.activity = $0
+                self?.timeline.progress($0)
+            }
             let assistant = Assistant(engine: engine, catalog: catalog)
             let folder = store.folder(for: id)
             switch try await assistant.respond(to: conversation, using: languageModel, folder: folder, onProgress: report) {
             case .reply(let reply):
-                store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: reply)) }
+                timeline.end(.done)
+                let steps = timeline.steps
+                store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: reply, steps: steps)) }
 
             case .act(let action):
+                timeline.end(.done)
+                timeline.begin(action.timelineText)
                 let fileName = "image-\(UUID().uuidString).png"
                 // The locked seed, when the user fixed one; otherwise a fresh one per generation.
                 let seed = (conversation.seedLocked ? conversation.fixedSeed : nil) ?? Int.random(in: 0..<1_000_000_000)
@@ -181,6 +193,8 @@ final class AppModel {
                 case .generate(let operation): _ = try await engine.run(operation, onProgress: report)
                 case .edit(let operation): _ = try await engine.run(operation, onProgress: report)
                 }
+                timeline.end(.done)
+                let steps = timeline.steps
                 let version = ImageVersion(
                     fileName: fileName,
                     description: plan.description,
@@ -192,29 +206,36 @@ final class AppModel {
                 store.update(id) {
                     $0.versions.append(version)
                     $0.selectedVersionID = version.id
-                    $0.messages.append(ChatMessage(role: .assistant, text: action.confirmation))
+                    $0.messages.append(ChatMessage(role: .assistant, text: action.confirmation, steps: steps))
                 }
             }
         } catch is CancellationError {
-            store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: "Stopped.")) }
+            timeline.end(.stopped)
+            let steps = timeline.steps
+            store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: "Stopped.", steps: steps)) }
         } catch {
-            store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: error.localizedDescription)) }
+            timeline.end(.failed)
+            let steps = timeline.steps
+            store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: error.localizedDescription, steps: steps)) }
         }
     }
 
     /// Gives the conversation its short title and description. A naming failure must not lose the
     /// request — the sidebar falls back to the message itself — but a stop ends the turn.
-    private func name(_ conversation: Conversation, _ text: String, using languageModel: LanguageModel) async throws {
+    /// Returns the title when the conversation was named.
+    private func name(_ conversation: Conversation, _ text: String, using languageModel: LanguageModel) async throws -> String? {
         do {
             let titles = try await ConversationNamer(engine: engine).titles(for: text, using: languageModel)
             store.update(conversation.id) {
                 $0.shortTitle = titles.title
                 $0.shortDescription = titles.summary
             }
+            return titles.title
         } catch let error as CancellationError {
             throw error
         } catch {
             // Leave the fallback title in place.
+            return nil
         }
     }
 

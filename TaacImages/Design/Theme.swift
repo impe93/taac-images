@@ -50,6 +50,7 @@ enum Theme {
         static let preview: CGFloat = 148
     }
 
+    static let caption = Font.system(size: 12)
     static let body = Font.system(size: 13)
     static let heading = Font.system(size: 15, weight: .semibold)
     static let title = Font.system(size: 22, weight: .semibold)

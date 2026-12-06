@@ -11,7 +11,9 @@ final class FakeEngine: Engine {
     /// Results served one per operation, in order, ahead of `results`: how a turn that runs
     /// several operations — naming a conversation, then answering it — is scripted.
     var script: [EngineResult] = []
-    /// When set, every operation fails with it.
+    /// What the engine reports while each operation runs, ahead of its answer.
+    var progressReports: [EngineProgress] = []
+    /// When set, every operation without a scripted result fails with it.
     var error: Error?
     private(set) var operations: [any EngineOperation] = []
     private(set) var cancellations = 0
@@ -21,8 +23,9 @@ final class FakeEngine: Engine {
         onProgress: @escaping (EngineProgress) -> Void
     ) async throws -> EngineResult {
         operations.append(operation)
-        if let error { throw error }
+        for report in progressReports { onProgress(report) }
         if !script.isEmpty { return script.removeFirst() }
+        if let error { throw error }
         return results[type(of: operation).name] ?? EngineResult()
     }
 

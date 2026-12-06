@@ -63,6 +63,20 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     let text: String
     /// Images the user uploaded with this message.
     var attachments: [Attachment] = []
+    /// The steps the assistant took for this message, kept collapsed under the bubble.
+    var steps: [TimelineStep] = []
+}
+
+extension ChatMessage {
+    /// Messages stored before attachments and steps existed decode with them missing.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        role = try fields.decode(Role.self, forKey: .role)
+        text = try fields.decode(String.self, forKey: .text)
+        attachments = try fields.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
+        steps = try fields.decodeIfPresent([TimelineStep].self, forKey: .steps) ?? []
+    }
 }
 
 /// An image file stored in the conversation's folder.
