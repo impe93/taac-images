@@ -69,7 +69,9 @@ struct Assistant {
 
     /// Which images exist, in the numbering the tools use.
     static func state(of conversation: Conversation) -> String {
-        let canvas = conversation.selectedVersion.map { "image 0, on the canvas: \($0.description)" }
+        let canvas = conversation.selectedVersion.map {
+            "image 0, on the canvas\($0.isDraft ? ", a quick draft" : ""): \($0.description)"
+        }
             ?? "the canvas is empty (there is no image 0)"
         let newUploads = Set(conversation.messages.last?.attachments.map(\.id) ?? [])
         let uploads = conversation.attachments.enumerated().map { index, upload in
@@ -132,16 +134,27 @@ struct Assistant {
             - more_like_this: the user asks for more options, another take, or a variation of the image on \
             the canvas ("show me more", "another version", "not quite, try again"). Call it with no arguments \
             and no text; it draws a batch of alternatives of the current image. Only when there is an image \
-            on the canvas.\(traits)
+            on the canvas.
+            - finish_image: the image on the canvas is a quick draft and the user likes it, or asks for the \
+            final, finished or full-quality version of it. Call it with no arguments and no text; it draws \
+            the same image again one quality up. Only when there is an image on the canvas.\(traits)
 
             ## Prompts for generate_image
             Choose the `style` the user is after; each style is rendered by a different model and needs its \
             own kind of prompt:
             \(styles)
             Use photorealistic unless the user asks for another look. Turn a short wish into a complete, \
-            realistic scene: add plausible details the user left open, and never contradict what they said. \
-            Choose the aspect ratio that suits the subject: 3:4 or 9:16 for people and portraits, 4:3 or 16:9 \
-            for landscapes and scenes, 1:1 otherwise.
+            realistic scene: add plausible details the user left open, and never contradict what they said.
+            - `aspect_ratio`: when the user says where the image will be used, choose it from that: 9:16 for \
+            a phone wallpaper, a story or a reel; 16:9 for a desktop wallpaper, a slide or a video thumbnail; \
+            2:3 for a poster, a flyer or a book cover; 3:2 for a photo print or a postcard; 21:9 for a banner \
+            or a website header; 1:1 for an avatar, an icon or a social post. Otherwise choose it from the \
+            subject: 3:4 for people and portraits, 4:3 for landscapes and scenes, 1:1 for the rest.
+            - `quality`: standard, unless the user's own words ask for another one. draft: something quick, \
+            a sketch, a first idea, a preview. best: the highest quality, the finest detail, or an image they \
+            are going to print; it takes twice as long, so never choose it on your own.
+            - `count`: leave it out, unless the user asks for several images at once (options, proposals, \
+            ideas, versions): then how many. The app draws each of them from a prompt of its own.
 
             ## Instructions for edit_image and compose_images
             Both are carried out by \(catalog.editModel.descriptor.name). One to three English sentences for \
@@ -149,6 +162,9 @@ struct Assistant {
             \(rules(catalog.editModel.promptGuide))
             In edit_image call the picture "the image", without a number. In compose_images name every input \
             by its number ("the person from image 1 in the pose of image 2, wearing the outfit from image 3").
+            In edit_image set `subtle` to true only when the user asks for the change to be light or faint \
+            (slightly, a little, a bit, a touch, barely, just a hint): the app then applies the change \
+            lightly, and the instruction still states the change plainly, as the rules above ask.
             """
     }
 

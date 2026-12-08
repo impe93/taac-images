@@ -28,9 +28,11 @@ enum PipelineError: LocalizedError, Equatable {
     case noImageToEdit
     case unknownImage(Int)
     case noRepeatableAction
+    case noHigherQuality
 
     var errorDescription: String? {
         switch self {
+        case .noHigherQuality: "The image on the canvas cannot be drawn at a higher quality."
         case .noImageToEdit: "There is no image to work on yet."
         case .unknownImage(let number): "Image \(number) does not exist in this conversation."
         case .noRepeatableAction: "This image was not made by the app, so it has no action to repeat."
@@ -77,32 +79,29 @@ struct PipelinePlanner {
         }
 
         switch action {
-        case .generate(let prompt, let style, let aspectRatio):
-            let model = catalog.generationModel(for: style)
-            let size = aspectRatio.size
+        case .generate(let prompt, let style, let aspectRatio, let quality, _):
             return PipelinePlan(
-                step: .generate(GenerateOperation(
-                    model: model.descriptor.id,
-                    family: model.family,
-                    prompt: model.prefixed(prompt),
-                    width: size.width,
-                    height: size.height,
-                    steps: model.steps,
+                step: generate(
+                    prompt: prompt,
+                    style: style,
+                    size: aspectRatio.size.scaled(by: quality.scale),
+                    quality: quality,
                     seed: seed,
-                    output: output.path
-                )),
+                    output: output
+                ),
                 description: prompt,
                 prompt: prompt,
                 inputFiles: []
             )
 
-        case .edit(let instruction, let target, let image):
+        case .edit(let instruction, let target, let image, let strength):
             let base = try source(image)
             return PipelinePlan(
                 step: edit(
                     prompt: "\(Self.renumbered(instruction, images: [image])) Keep everything else in the image exactly the same.",
                     sources: [base],
                     maskTarget: target,
+                    strength: strength,
                     size: outputSize(matching: base),
                     seed: seed,
                     output: output
@@ -146,19 +145,46 @@ struct PipelinePlanner {
                 inputFiles: sources.map(\.fileName)
             )
 
-        case .moreLikeThis:
-            // Batches never plan on their own: drawVariants replays the parent's action instead.
+        case .moreLikeThis, .finish:
+            // Neither plans on its own: both replay the action of the image on the canvas.
             throw PipelineError.noRepeatableAction
         }
     }
 
+    /// The model run of a new image: the model of its style, at the steps of its quality.
+    private func generate(prompt: String, style: ImageStyle, size: PixelSize, quality: RenderQuality, seed: Int, output: URL) -> PipelineStep {
+        let model = catalog.generationModel(for: style)
+        return .generate(GenerateOperation(
+            model: model.descriptor.id,
+            family: model.family,
+            prompt: model.prefixed(prompt),
+            width: size.width,
+            height: size.height,
+            steps: model.steps(for: quality),
+            seed: seed,
+            output: output.path
+        ))
+    }
+
     /// The model run every edit-style action shares: the edit model over the source images.
-    private func edit(prompt: String, sources: [Source], maskTarget: String?, size: PixelSize, seed: Int, output: URL) -> PipelineStep {
+    /// `strength` is how far an edit of one image moves it; the actions that build an image from several have none.
+    private func edit(
+        prompt: String,
+        sources: [Source],
+        maskTarget: String?,
+        strength: EditStrength? = nil,
+        size: PixelSize,
+        seed: Int,
+        output: URL
+    ) -> PipelineStep {
         .edit(EditOperation(
             model: catalog.editModel.descriptor.id,
             prompt: prompt,
             images: sources.map(\.url.path),
             maskTarget: maskTarget,
+            strength: strength?.share ?? 1,
+            // A full edit of one image shows enough to be checked against its instruction.
+            verify: strength == .full,
             width: size.width,
             height: size.height,
             steps: catalog.editModel.steps,
@@ -185,11 +211,14 @@ struct PipelinePlanner {
     /// The sources come from the version's own input files rather than chat numbers, so replay works
     /// however far the image has travelled; the prompt is rebuilt from the action's own numbers, so
     /// the edit model sees exactly the wording it saw the first time.
+    ///
+    /// A generated image can be replayed from another `prompt`: a different take on the same request.
     func variantPlan(
         of version: ImageVersion,
         folder: URL,
         output: URL,
-        seed: Int
+        seed: Int,
+        prompt newPrompt: String? = nil
     ) throws -> PipelinePlan {
         guard let action = version.action else { throw PipelineError.noRepeatableAction }
 
@@ -200,32 +229,29 @@ struct PipelinePlanner {
         }
 
         switch action {
-        case .generate(let prompt, let style, let aspectRatio):
-            let model = catalog.generationModel(for: style)
-            let size = version.size ?? aspectRatio.size
+        case .generate(let prompt, let style, let aspectRatio, let quality, _):
             return PipelinePlan(
-                step: .generate(GenerateOperation(
-                    model: model.descriptor.id,
-                    family: model.family,
-                    prompt: model.prefixed(prompt),
-                    width: size.width,
-                    height: size.height,
-                    steps: model.steps,
+                step: generate(
+                    prompt: newPrompt ?? prompt,
+                    style: style,
+                    size: version.size ?? aspectRatio.size.scaled(by: quality.scale),
+                    quality: quality,
                     seed: seed,
-                    output: output.path
-                )),
-                description: version.description,
-                prompt: version.prompt,
+                    output: output
+                ),
+                description: newPrompt ?? version.description,
+                prompt: newPrompt ?? version.prompt,
                 inputFiles: version.inputFiles
             )
 
-        case .edit(let instruction, let target, let image):
+        case .edit(let instruction, let target, let image, let strength):
             let base = try source(at: 0)
             return PipelinePlan(
                 step: edit(
                     prompt: "\(Self.renumbered(instruction, images: [image])) Keep everything else in the image exactly the same.",
                     sources: [base],
                     maskTarget: target,
+                    strength: strength,
                     size: version.size ?? outputSize(matching: base),
                     seed: seed,
                     output: output
@@ -267,8 +293,8 @@ struct PipelinePlanner {
                 inputFiles: version.inputFiles
             )
 
-        case .moreLikeThis:
-            // Never stored on a version: choose() copies the parent's own action, never a batch's.
+        case .moreLikeThis, .finish:
+            // Never stored on a version: a version keeps the action that drew it, never one that replays.
             throw PipelineError.noRepeatableAction
         }
     }

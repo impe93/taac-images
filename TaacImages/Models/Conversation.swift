@@ -97,6 +97,8 @@ struct VariantBatch: Identifiable, Codable, Equatable {
         var id = UUID()
         let fileName: String
         let seed: Int
+        /// The prompt the take was drawn from, when it is not the parent's own.
+        var prompt: String?
     }
 }
 
@@ -126,6 +128,11 @@ struct ImageVersion: Identifiable, Codable, Equatable {
 }
 
 extension ImageVersion {
+    /// Whether the image is a quick draft, which the assistant can finish at full quality.
+    var isDraft: Bool {
+        if case .generate(_, _, _, .draft, _) = action { true } else { false }
+    }
+
     /// Versions stored before `prompt`, `seed`, `size`, `inputFiles` and `action` existed decode with them missing.
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)

@@ -8,7 +8,7 @@ from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_tokenizer
 from mlx_vlm import load, stream_generate
 
-from .chat import MAX_TOKENS, SAMPLING, marked_strings, no_reasoning, split_tool_call
+from .chat import MAX_TOKENS, SAMPLING, marked_strings, no_media_marks, no_reasoning, split_tool_call
 
 # The form the pool keeps this build of the model under, apart from the text-only one.
 FORM = "vision"
@@ -35,7 +35,7 @@ def chat(request: dict, report, pool) -> dict:
             image=photos,
             max_tokens=MAX_TOKENS,
             sampler=make_sampler(**SAMPLING),
-            logits_processors=no_reasoning(tokenizer) + marked_strings(tokenizer, tools),
+            logits_processors=no_reasoning(tokenizer) + no_media_marks(tokenizer) + marked_strings(tokenizer, tools),
         )
     )
     return split_tool_call(text, tokenizer, tools)

@@ -85,6 +85,34 @@ struct AssistantTests {
         #expect(messages[0].content == Assistant.systemPrompt(catalog: catalog, showsPhotos: false))
     }
 
+    @Test func aDraftOnTheCanvasIsStated() {
+        func state(_ quality: RenderQuality) -> String {
+            var conversation = conversation("A fox", "Here it is.", "Nice")
+            let version = ImageVersion(
+                fileName: "fox.png", description: "A red fox",
+                action: .generate(prompt: "A red fox", style: .illustration, aspectRatio: .square, quality: quality)
+            )
+            conversation.versions = [version]
+            conversation.selectedVersionID = version.id
+            return Assistant.state(of: conversation)
+        }
+        #expect(state(.draft).contains("image 0, on the canvas, a quick draft: A red fox."))
+        #expect(state(.standard).contains("image 0, on the canvas: A red fox."))
+    }
+
+    @Test func theInstructionsCoverShapeQualityAndCount() {
+        let prompt = Assistant.systemPrompt(catalog: catalog, showsPhotos: false)
+        for ratio in AspectRatio.allCases {
+            #expect(prompt.contains(ratio.rawValue))
+        }
+        for quality in RenderQuality.allCases {
+            #expect(prompt.contains(quality.rawValue))
+        }
+        #expect(prompt.contains("- `count`:"))
+        #expect(prompt.contains("`subtle`"))
+        #expect(prompt.contains("- finish_image:"))
+    }
+
     @Test func anEmptyCanvasIsStated() {
         #expect(Assistant.state(of: conversation("A fox")).contains("the canvas is empty"))
     }
@@ -120,7 +148,7 @@ struct AssistantTests {
         #expect(!blind.contains("You can see them"))
         #expect(sighted.contains("numbered in upload order. You can see them"))
         #expect(sighted.contains("placed into a scene."))
-        #expect(sighted.contains("on the canvas.\n- A photo can also be only a reference"))
+        #expect(sighted.contains("an image on the canvas.\n- A photo can also be only a reference"))
         #expect(sighted.count > blind.count)
     }
 }

@@ -5,21 +5,58 @@ enum AspectRatio: String, CaseIterable, Codable {
     case square = "1:1"
     case portrait = "3:4"
     case landscape = "4:3"
+    case poster = "2:3"
+    case photoPrint = "3:2"
     case tall = "9:16"
     case wide = "16:9"
+    case panoramic = "21:9"
 
     var size: PixelSize {
         switch self {
         case .square: PixelSize(width: 1024, height: 1024)
         case .portrait: PixelSize(width: 896, height: 1152)
         case .landscape: PixelSize(width: 1152, height: 896)
+        case .poster: PixelSize(width: 832, height: 1248)
+        case .photoPrint: PixelSize(width: 1248, height: 832)
         case .tall: PixelSize(width: 768, height: 1344)
         case .wide: PixelSize(width: 1344, height: 768)
+        case .panoramic: PixelSize(width: 1568, height: 672)
         }
     }
 
     /// Width over height, to tell ratios apart by how they look.
     var shape: Double { Double(size.width) / Double(size.height) }
+}
+
+/// How much time a new image is worth. The assistant picks it from the user's words.
+enum RenderQuality: String, CaseIterable, Codable {
+    /// A quick preview: fewer steps on the same canvas, so finishing it gives the same picture.
+    case draft
+    case standard
+    /// A larger canvas, for fine detail and for print.
+    case best
+
+    /// How much longer each side is than at standard quality.
+    var scale: Double { self == .best ? 1.4 : 1 }
+
+    /// The quality one step up. `nil` at the top.
+    var next: RenderQuality? {
+        switch self {
+        case .draft: .standard
+        case .standard: .best
+        case .best: nil
+        }
+    }
+}
+
+/// How far an edit moves the image from what it was. The assistant picks it from the user's words.
+enum EditStrength: String, CaseIterable, Codable {
+    /// A light touch: the change is hinted at and the image stays close to the original.
+    case subtle
+    case full
+
+    /// The share of its schedule the edit model runs: the less it runs, the less it changes.
+    var share: Double { self == .subtle ? 0.65 : 1 }
 }
 
 struct PixelSize: Equatable, Codable {
@@ -28,9 +65,13 @@ struct PixelSize: Equatable, Codable {
 
     /// The same shape at about one megapixel with sides in multiples of 32: what the edit model renders.
     var fittedToModel: PixelSize {
-        let scale = (Double(1024 * 1024) / Double(width * height)).squareRoot()
+        scaled(by: (Double(1024 * 1024) / Double(width * height)).squareRoot())
+    }
+
+    /// The same shape with each side `factor` times as long, in multiples of 32.
+    func scaled(by factor: Double) -> PixelSize {
         func side(_ value: Int) -> Int {
-            max(32, Int((Double(value) * scale / 32).rounded()) * 32)
+            max(32, Int((Double(value) * factor / 32).rounded()) * 32)
         }
         return PixelSize(width: side(width), height: side(height))
     }
@@ -40,21 +81,29 @@ struct PixelSize: Equatable, Codable {
         let shape = Double(width) / Double(height)
         return AspectRatio.allCases.min { abs($0.shape - shape) < abs($1.shape - shape) } ?? .square
     }
-
-    private var shape: Double { Double(width) / Double(height) }
 }
 
 /// What the assistant decided to do, decoded from the language model's tool call.
 /// Images are numbered as in the chat: 0 is the canvas, 1... are the user's uploads.
 enum AssistantAction: Equatable {
-    case generate(prompt: String, style: ImageStyle, aspectRatio: AspectRatio)
-    case edit(instruction: String, target: String?, image: Int)
+    /// With a `count` above one, that many images in one turn, each from a prompt of its own: `prompt`
+    /// is then the assistant's notes on them, not what any of them is drawn from.
+    case generate(
+        prompt: String,
+        style: ImageStyle,
+        aspectRatio: AspectRatio,
+        quality: RenderQuality = .standard,
+        count: Int = 1
+    )
+    case edit(instruction: String, target: String?, image: Int, strength: EditStrength = .full)
     case swapFace(targetImage: Int, faceImage: Int)
     case compose(instruction: String, images: [Int], aspectRatio: AspectRatio?)
     /// A batch of takes on the current image: same prompt and shape, different seeds.
     case moreLikeThis(count: Int)
+    /// The image on the canvas drawn again one quality up, with its own prompt and seed.
+    case finish
 
-    /// How many takes a batch of variants draws.
+    /// How many takes a batch of variants draws, and the most images one request can ask for.
     static let batchCount = 4
 }
 
@@ -63,13 +112,35 @@ extension AssistantAction {
     /// inside a tool call, the language model too often got the call itself wrong.
     var confirmation: String {
         switch self {
+        case .generate(_, _, _, _, let count) where count > 1:
+            "Here are \(count) different takes. The first is on the canvas: tap another to use it instead."
+        case .generate(_, _, _, .draft, _):
+            "Here is a quick draft. Tell me when you like it and I will finish it."
         case .generate: "Here is your image."
+        case .finish: "Here is the finished image."
         case .edit: "Done, the image is updated."
         case .swapFace: "Done, the face is swapped."
         case .compose: "Here is the combined image."
         case .moreLikeThis(let count):
             "Here are \(count) more takes of the image. Tap the one you like to put it on the canvas."
         }
+    }
+}
+
+extension AssistantAction {
+    /// The action that draws this one's image again one quality up. `nil` when this action did
+    /// not draw an image from a prompt, or drew it at the best quality already.
+    var refined: AssistantAction? {
+        guard case .generate(let prompt, let style, let ratio, let quality, _) = self, let better = quality.next else {
+            return nil
+        }
+        return .generate(prompt: prompt, style: style, aspectRatio: ratio, quality: better)
+    }
+
+    /// One image like this action's, from another prompt: how each take on a request is drawn and stored.
+    func replacingPrompt(with prompt: String) -> AssistantAction {
+        guard case .generate(_, let style, let ratio, let quality, _) = self else { return self }
+        return .generate(prompt: prompt, style: style, aspectRatio: ratio, quality: quality)
     }
 }
 
@@ -85,8 +156,10 @@ enum AssistantTools {
                     "prompt": ["type": "string", "description": "The full English prompt, written for the chosen style's model."],
                     "style": ["type": "string", "enum": .array(styles.map { .string($0.rawValue) })],
                     "aspect_ratio": ["type": "string", "enum": ratios],
+                    "quality": ["type": "string", "enum": .array(RenderQuality.allCases.map { .string($0.rawValue) })],
+                    "count": ["type": "integer", "description": "Only when the user asks for several images at once: how many."],
                 ],
-                required: ["prompt", "style", "aspect_ratio"]
+                required: ["prompt", "style", "aspect_ratio", "quality"]
             ),
             function(
                 name: "edit_image",
@@ -95,6 +168,7 @@ enum AssistantTools {
                     "instruction": ["type": "string", "description": "English, imperative: what to change and how it should look."],
                     "target": ["type": "string", "description": "The object already in the image to recolour, replace or remove, e.g. \"the jacket\". Leave it out when adding something new or changing the whole image."],
                     "image": ["type": "integer", "description": "The image to edit: 0 for the canvas, or an upload number."],
+                    "subtle": ["type": "boolean", "description": "true only when the user asks for a light, faint change. Leave it out otherwise."],
                 ],
                 required: ["instruction", "image"]
             ),
@@ -120,6 +194,12 @@ enum AssistantTools {
             function(
                 name: "more_like_this",
                 description: "Draw a batch of alternative takes of the image on the canvas: same prompt and shape, different seeds.",
+                properties: [:],
+                required: []
+            ),
+            function(
+                name: "finish_image",
+                description: "Draw the image on the canvas again at a higher quality: same prompt, same seed.",
                 properties: [:],
                 required: []
             ),
@@ -157,7 +237,9 @@ extension AssistantAction {
             return .generate(
                 prompt: prompt,
                 style: arguments["style"]?.string.flatMap(ImageStyle.init) ?? .photorealistic,
-                aspectRatio: arguments["aspect_ratio"]?.string.flatMap(AspectRatio.init) ?? .square
+                aspectRatio: arguments["aspect_ratio"]?.string.flatMap(AspectRatio.init) ?? .square,
+                quality: arguments["quality"]?.string.flatMap(RenderQuality.init) ?? .standard,
+                count: min(max(arguments["count"]?.int ?? 1, 1), batchCount)
             )
         case "edit_image":
             guard let instruction = arguments["instruction"]?.string, !instruction.isEmpty else { return nil }
@@ -165,7 +247,8 @@ extension AssistantAction {
             return .edit(
                 instruction: instruction,
                 target: target?.isEmpty == false ? target : nil,
-                image: arguments["image"]?.int ?? 0
+                image: arguments["image"]?.int ?? 0,
+                strength: arguments["subtle"] == .bool(true) ? .subtle : .full
             )
         case "swap_face":
             guard let face = arguments["face_image"]?.int else { return nil }
@@ -182,6 +265,8 @@ extension AssistantAction {
         case "more_like_this":
             // The language model calls it with no arguments; a stored batch keeps its count.
             return .moreLikeThis(count: arguments["count"]?.int ?? batchCount)
+        case "finish_image":
+            return .finish
         default:
             return nil
         }
@@ -195,17 +280,29 @@ extension AssistantAction {
         case .swapFace: "swap_face"
         case .compose: "compose_images"
         case .moreLikeThis: "more_like_this"
+        case .finish: "finish_image"
         }
     }
 
     /// The arguments the tool call carried, so the action survives a JSON round-trip.
     var toolArguments: JSONValue {
         switch self {
-        case .generate(let prompt, let style, let ratio):
-            return ["prompt": .string(prompt), "style": .string(style.rawValue), "aspect_ratio": .string(ratio.rawValue)]
-        case .edit(let instruction, let target, let image):
-            var arguments: [String: JSONValue] = ["instruction": .string(instruction), "image": .number(Double(image))]
+        case .generate(let prompt, let style, let ratio, let quality, let count):
+            var arguments: [String: JSONValue] = [
+                "prompt": .string(prompt),
+                "style": .string(style.rawValue),
+                "aspect_ratio": .string(ratio.rawValue),
+                "quality": .string(quality.rawValue),
+            ]
+            if count > 1 { arguments["count"] = .number(Double(count)) }
+            return .object(arguments)
+        case .edit(let instruction, let target, let image, let strength):
+            var arguments: [String: JSONValue] = [
+                "instruction": .string(instruction),
+                "image": .number(Double(image)),
+            ]
             if let target { arguments["target"] = .string(target) }
+            if strength == .subtle { arguments["subtle"] = .bool(true) }
             return .object(arguments)
         case .swapFace(let targetImage, let faceImage):
             return ["target_image": .number(Double(targetImage)), "face_image": .number(Double(faceImage))]
@@ -218,6 +315,8 @@ extension AssistantAction {
             return .object(arguments)
         case .moreLikeThis(let count):
             return ["count": .number(Double(count))]
+        case .finish:
+            return [:]
         }
     }
 }

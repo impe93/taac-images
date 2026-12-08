@@ -1,5 +1,8 @@
 """The language model: one chat turn that answers in text or calls a tool."""
 
+import json
+import re
+
 import mlx.core as mx
 from mlx_lm import load, stream_generate
 from mlx_lm.sample_utils import make_logits_processors, make_sampler
@@ -11,6 +14,10 @@ SAMPLING = {"temp": 0.7, "top_p": 0.95, "top_k": 64}
 STRING_MARK = '<|"|>'
 # How many of the latest tokens are read to tell that a string argument is about to start.
 KEY_TOKENS = 12
+# What closes a photo and an audio clip in a prompt.
+MEDIA_MARKS = ("<image|>", "<audio|>")
+# The name of an argument written twice in a row in a tool call: `count:4,prompt,prompt:…`.
+REPEATED_NAME = re.compile(r"(?<=[{,])(\w+),(?=\1:)")
 
 
 def warm(request: dict, report, pool) -> dict:
@@ -48,7 +55,7 @@ def chat(request: dict, report, pool) -> dict:
             prompt,
             max_tokens=MAX_TOKENS,
             sampler=make_sampler(**SAMPLING),
-            logits_processors=no_reasoning(tokenizer) + marked_strings(tokenizer, tools),
+            logits_processors=no_reasoning(tokenizer) + no_media_marks(tokenizer) + marked_strings(tokenizer, tools),
         )
     )
     return split_tool_call(text, tokenizer, tools)
@@ -64,6 +71,17 @@ def no_reasoning(tokenizer) -> list:
         return []
     opening = tokenizer.encode(tokenizer.think_start, add_special_tokens=False)[0]
     return make_logits_processors(logit_bias={opening: float("-inf")})
+
+
+def no_media_marks(tokenizer) -> list:
+    """Logits processors that keep the marks of photos and audio clips out of the answer.
+
+    They belong to the prompt, yet once in a few dozen answers the model writes one in place of a word,
+    and it would end up in the middle of an image prompt.
+    """
+    marks = [tokenizer.encode(mark, add_special_tokens=False) for mark in MEDIA_MARKS]
+    barred = {tokens[0]: float("-inf") for tokens in marks if len(tokens) == 1}
+    return make_logits_processors(logit_bias=barred) if barred else []
 
 
 def marked_strings(tokenizer, tools) -> list:
@@ -98,15 +116,40 @@ def marked_strings(tokenizer, tools) -> list:
 def split_tool_call(text: str, tokenizer, tools) -> dict:
     """Separates the model's tool call, written in its own markup, from the surrounding text."""
     start, end = tokenizer.tool_call_start, tokenizer.tool_call_end
-    if not tools or not start or start not in text:
+    if not tools or not start:
         return {"text": text.strip()}
+    if start not in text:
+        call = bare_call(text, tools)
+        return {"text": "", "tool_call": call} if call else {"text": text.strip()}
 
     before, _, rest = text.partition(start)
     body, _, after = rest.partition(end)
     try:
-        call = tokenizer.tool_parser(body, tools)
+        # Now and then the model writes the name of an argument twice: the call is read without the extra one.
+        call = tokenizer.tool_parser(REPEATED_NAME.sub("", body), tools)
     except ValueError:  # the model garbled its call: its markup is nothing to show the user
         raise ValueError("The assistant's answer came out garbled. Send your message again.") from None
     if isinstance(call, list):
         call = call[0]
     return {"text": (before + after).strip(), "tool_call": call}
+
+
+def bare_call(text: str, tools) -> dict | None:
+    """The tool call the model meant when it answered with nothing but the arguments, as a JSON object.
+
+    Now and then the model leaves out its markup and the name of the tool. The tool is then the one the
+    arguments belong to: the only one that has them all and gets all the ones it requires.
+    """
+    try:
+        arguments = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(arguments, dict):
+        return None
+    names = [
+        tool["function"]["name"]
+        for tool in tools
+        for parameters in [tool["function"]["parameters"]]
+        if set(parameters["required"]) <= arguments.keys() <= parameters["properties"].keys()
+    ]
+    return {"name": names[0], "arguments": arguments} if len(names) == 1 else None

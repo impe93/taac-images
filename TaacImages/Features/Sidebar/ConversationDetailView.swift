@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The details of the selected conversation: what the image shows, what was asked for it,
-/// the seed its generations use and the shape they render at.
+/// the seed its generations use, and the shape and quality the assistant chose for it.
 struct ConversationDetailView: View {
     @Environment(AppModel.self) private var model
 
@@ -38,12 +38,20 @@ struct ConversationDetailView: View {
                         }
                         if let size = conversation.selectedVersion?.size {
                             section("Size") {
-                                HStack {
-                                    Text("\(size.width) × \(size.height)")
-                                    Spacer()
-                                    Text(size.aspectRatio.rawValue)
-                                        .foregroundStyle(Theme.Palette.secondaryText)
-                                }
+                                row("\(size.width) × \(size.height)", detail: size.aspectRatio.rawValue)
+                            }
+                        }
+                        if case .edit(_, _, _, let strength) = conversation.selectedVersion?.action {
+                            section("Change") {
+                                row(strength.rawValue.capitalized, detail: "\(Int(strength.share * 100))% strength")
+                            }
+                        }
+                        if case .generate(_, let style, _, let quality, _) = conversation.selectedVersion?.action {
+                            section("Quality") {
+                                row(
+                                    quality.rawValue.capitalized,
+                                    detail: "\(model.catalog.generationModel(for: style).steps(for: quality)) steps"
+                                )
                             }
                         }
                     }
@@ -177,6 +185,16 @@ struct ConversationDetailView: View {
             .foregroundStyle(conversation.seedLocked ? Theme.Palette.text : Theme.Palette.secondaryText)
             .disabled(conversation.fixedSeed == nil)
             .help(conversation.seedLocked ? "Every generation reuses this seed" : "Keep this seed for the next generations")
+        }
+    }
+
+    /// A value the assistant chose, with what it amounts to beside it.
+    private func row(_ value: String, detail: String) -> some View {
+        HStack {
+            Text(value)
+            Spacer()
+            Text(detail)
+                .foregroundStyle(Theme.Palette.secondaryText)
         }
     }
 

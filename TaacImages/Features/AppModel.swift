@@ -176,51 +176,53 @@ final class AppModel {
 
             case .act(let action):
                 timeline.end(.done)
+                var batch: VariantBatch?
+                // What the assistant says when the turn did not go the way its usual confirmation tells.
+                var note: String?
                 switch action {
                 case .moreLikeThis(let count):
                     guard let parent = conversation.selectedVersion else { throw PipelineError.noImageToEdit }
-                    let batch = try await drawVariants(of: parent, count: count, conversationID: id, onProgress: report)
-                    let steps = timeline.steps
-                    store.update(id) {
-                        $0.messages.append(
-                            ChatMessage(role: .assistant, text: action.confirmation, steps: steps, variantBatch: batch)
-                        )
+                    batch = try await drawVariants(of: parent, count: count, conversationID: id, onProgress: report)
+
+                case .finish:
+                    // The image's own prompt and seed, one quality up. A draft comes back as the same
+                    // picture, finished; the best quality has a larger canvas, which is drawn afresh.
+                    guard let image = conversation.selectedVersion, let refined = image.action?.refined else {
+                        throw PipelineError.noHigherQuality
                     }
+                    timeline.begin(action.timelineText)
+                    try await render(refined, seed: image.seed, in: conversation, onProgress: report)
+                    if !image.isDraft {
+                        note = "Here it is in high detail. The larger canvas is drawn afresh, so some details are not as they were."
+                    }
+
+                case .generate(let notes, let style, _, _, let count) where count > 1:
+                    // Every image gets a prompt of its own, written before anything is drawn: the language
+                    // model and the image model do not trade places in memory between one image and the next.
+                    timeline.begin("Writing \(count) different takes on the idea")
+                    activity = EngineProgress(stage: .thinking, fraction: nil)
+                    let takes = try await PromptVariator(engine: engine, catalog: catalog)
+                        .takes(on: text, notes: notes, style: style, count: count, using: languageModel)
+                    timeline.end(.done)
+                    let opening = action.replacingPrompt(with: takes[0])
+                    timeline.begin(opening.timelineText)
+                    let first = try await render(opening, in: conversation, onProgress: report).version
+                    batch = try await drawVariants(
+                        of: first,
+                        count: count - 1,
+                        prompts: Array(takes.dropFirst()),
+                        conversationID: id,
+                        onProgress: report
+                    )
 
                 default:
                     timeline.begin(action.timelineText)
-                    let fileName = "image-\(UUID().uuidString).png"
-                    // The locked seed, when the user fixed one; otherwise a fresh one per generation.
-                    let seed = (conversation.seedLocked ? conversation.fixedSeed : nil) ?? Int.random(in: 0..<1_000_000_000)
-                    let planner = PipelinePlanner(catalog: catalog, imageSize: ConversationStore.pixelSize)
-                    let plan = try planner.plan(
-                        action,
-                        for: conversation,
-                        folder: store.folder(for: id),
-                        output: store.folder(for: id).appending(path: fileName),
-                        seed: seed
-                    )
-                    activity = EngineProgress(stage: .loading, fraction: nil)
-                    switch plan.step {
-                    case .generate(let operation): _ = try await engine.run(operation, onProgress: report)
-                    case .edit(let operation): _ = try await engine.run(operation, onProgress: report)
-                    }
-                    timeline.end(.done)
-                    let steps = timeline.steps
-                    let version = ImageVersion(
-                        fileName: fileName,
-                        description: plan.description,
-                        prompt: plan.prompt,
-                        seed: seed,
-                        size: plan.size,
-                        inputFiles: plan.inputFiles,
-                        action: action
-                    )
-                    store.update(id) {
-                        $0.versions.append(version)
-                        $0.selectedVersionID = version.id
-                        $0.messages.append(ChatMessage(role: .assistant, text: action.confirmation, steps: steps))
-                    }
+                    note = try await render(action, in: conversation, onProgress: report).check?.doubt
+                }
+                let steps = timeline.steps
+                let outcome = note ?? action.confirmation
+                store.update(id) {
+                    $0.messages.append(ChatMessage(role: .assistant, text: outcome, steps: steps, variantBatch: batch))
                 }
             }
         } catch is CancellationError {
@@ -231,6 +233,56 @@ final class AppModel {
             timeline.end(.failed)
             let steps = timeline.steps
             store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: error.localizedDescription, steps: steps)) }
+        }
+    }
+
+    /// Carries out an action that makes one image: the image becomes the conversation's newest
+    /// version and lands on the canvas. `seed` repeats a known seed; without it the conversation's
+    /// locked seed is used or, when there is none, a fresh one. `check` is how the check of the image
+    /// went, for the actions that are checked.
+    @discardableResult
+    private func render(
+        _ action: AssistantAction,
+        seed: Int? = nil,
+        in conversation: Conversation,
+        onProgress: @escaping (EngineProgress) -> Void
+    ) async throws -> (version: ImageVersion, check: EditCheck?) {
+        let folder = store.folder(for: conversation.id)
+        let fileName = "image-\(UUID().uuidString).png"
+        let seed = seed ?? (conversation.seedLocked ? conversation.fixedSeed : nil) ?? Int.random(in: 0..<1_000_000_000)
+        let plan = try PipelinePlanner(catalog: catalog, imageSize: ConversationStore.pixelSize).plan(
+            action,
+            for: conversation,
+            folder: folder,
+            output: folder.appending(path: fileName),
+            seed: seed
+        )
+        let check = try await run(plan, onProgress: onProgress).check
+        timeline.end(.done)
+        if let check { timeline.finish(check.timelineText) }
+        let version = ImageVersion(
+            fileName: fileName,
+            description: plan.description,
+            prompt: plan.prompt,
+            seed: seed,
+            size: plan.size,
+            inputFiles: plan.inputFiles,
+            action: action
+        )
+        store.update(conversation.id) {
+            $0.versions.append(version)
+            $0.selectedVersionID = version.id
+        }
+        return (version, check)
+    }
+
+    /// Runs the model a plan calls for.
+    @discardableResult
+    private func run(_ plan: PipelinePlan, onProgress: @escaping (EngineProgress) -> Void) async throws -> EngineResult {
+        activity = EngineProgress(stage: .loading, fraction: nil)
+        switch plan.step {
+        case .generate(let operation): return try await engine.run(operation, onProgress: onProgress)
+        case .edit(let operation): return try await engine.run(operation, onProgress: onProgress)
         }
     }
 
@@ -286,14 +338,15 @@ final class AppModel {
                 let parent = conversation.versions.first(where: { $0.id == parentVersionID })
             else { return }
             conversation.messages[index].variantBatch?.chosenID = variant.id
+            // A take drawn from its own prompt is described by it, and replays from it.
             let version = ImageVersion(
                 fileName: variant.fileName,
-                description: parent.description,
-                prompt: parent.prompt,
+                description: variant.prompt ?? parent.description,
+                prompt: variant.prompt ?? parent.prompt,
                 seed: variant.seed,
                 size: parent.size,
                 inputFiles: parent.inputFiles,
-                action: parent.action
+                action: variant.prompt.flatMap { parent.action?.replacingPrompt(with: $0) } ?? parent.action
             )
             conversation.versions.append(version)
             conversation.selectedVersionID = version.id
@@ -303,9 +356,13 @@ final class AppModel {
     /// Draws `count` alternative takes of `parent` — the same action replayed with fresh seeds —
     /// one after another in the same turn, so the engine stays loaded between them. The takes stay
     /// out of the version strip until one is chosen; a failed or stopped batch deletes what it drew.
+    ///
+    /// With `prompts`, one per take, every take is drawn from a prompt of its own, so the takes are
+    /// different pictures and not the same one with small changes.
     private func drawVariants(
         of parent: ImageVersion,
         count: Int,
+        prompts: [String]? = nil,
         conversationID: UUID,
         onProgress: @escaping (EngineProgress) -> Void
     ) async throws -> VariantBatch {
@@ -317,20 +374,18 @@ final class AppModel {
         do {
             for (index, seed) in seeds.enumerated() {
                 timeline.begin("Another take \(index + 1) of \(count)")
+                let prompt = prompts?[index]
                 let fileName = "image-\(UUID().uuidString).png"
                 let plan = try planner.variantPlan(
                     of: parent,
                     folder: folder,
                     output: folder.appending(path: fileName),
-                    seed: seed
+                    seed: seed,
+                    prompt: prompt
                 )
-                activity = EngineProgress(stage: .loading, fraction: nil)
-                switch plan.step {
-                case .generate(let operation): _ = try await engine.run(operation, onProgress: onProgress)
-                case .edit(let operation): _ = try await engine.run(operation, onProgress: onProgress)
-                }
+                try await run(plan, onProgress: onProgress)
                 timeline.end(.done)
-                items.append(VariantBatch.Variant(fileName: fileName, seed: seed))
+                items.append(VariantBatch.Variant(fileName: fileName, seed: seed, prompt: prompt))
             }
         } catch {
             for item in items {

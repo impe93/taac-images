@@ -48,6 +48,8 @@ struct GenerationModel: Identifiable, Hashable {
     let family: String
     let styles: Set<ImageStyle>
     let steps: Int
+    /// The fewest steps that still show what the finished image will be: what a draft runs.
+    let draftSteps: Int
     /// Tags the model expects in front of every prompt, whatever the request. The app writes them,
     /// so they are there even when the language model forgets them.
     var promptPrefix = ""
@@ -55,6 +57,10 @@ struct GenerationModel: Identifiable, Hashable {
     let promptGuide: String
 
     var id: String { descriptor.id }
+
+    func steps(for quality: RenderQuality) -> Int {
+        quality == .draft ? draftSteps : steps
+    }
 
     /// The prompt as the model receives it.
     func prefixed(_ prompt: String) -> String {
@@ -122,6 +128,7 @@ extension ModelCatalog {
                 family: "z-image-turbo",
                 styles: [.photorealistic],
                 steps: 9,
+                draftSteps: 4,
                 promptGuide: """
                     One paragraph of 120 to 200 English words that describes the finished photograph as if you \
                     were looking at it: this model works best with long, detailed prompts.
@@ -152,6 +159,7 @@ extension ModelCatalog {
                 family: "anima-turbo",
                 styles: [.illustration],
                 steps: 10,
+                draftSteps: 6,
                 promptPrefix: "masterpiece, best quality, score_7, safe, ",
                 promptGuide: """
                     Two to four full English sentences: very short prompts give unpredictable pictures. The app \

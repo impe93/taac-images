@@ -73,6 +73,21 @@ struct PipelinePlannerTests {
         #expect(plan.description == "A manga fox")
     }
 
+    @Test func aDraftRunsFewerStepsOnTheSameCanvas() throws {
+        func steps(_ style: ImageStyle, _ quality: RenderQuality) throws -> Int {
+            let plan = try plan(.generate(prompt: "A fox", style: style, aspectRatio: .portrait, quality: quality), for: Conversation())
+            guard case .generate(let operation) = plan.step else { throw PipelineError.noRepeatableAction }
+            // A draft keeps the shape of the finished image, so finishing it gives the same picture.
+            #expect(plan.size == (quality == .best ? PixelSize(width: 1248, height: 1600) : PixelSize(width: 896, height: 1152)))
+            return operation.steps
+        }
+        #expect(try steps(.photorealistic, .draft) == 4)
+        #expect(try steps(.photorealistic, .standard) == 9)
+        #expect(try steps(.photorealistic, .best) == 9)
+        #expect(try steps(.illustration, .draft) == 6)
+        #expect(try steps(.illustration, .best) == 10)
+    }
+
     @Test func qualityTagsAreNotWrittenTwice() throws {
         let prompt = "masterpiece, best quality, score_7, safe, A manga fox"
         let plan = try plan(.generate(prompt: prompt, style: .illustration, aspectRatio: .square), for: Conversation())
@@ -92,6 +107,31 @@ struct PipelinePlannerTests {
         #expect(operation.prompt == "Make the sweater red. Keep everything else in the image exactly the same.")
         #expect((operation.width, operation.height) == (896, 1152))
         #expect(plan.description == "A woman in a cafe. Then edited: Make the sweater red.")
+    }
+
+    @Test func aSubtleEditRunsOnlyPartOfTheSchedule() throws {
+        let subtle = try plan(.edit(instruction: "Add snow.", target: nil, image: 0, strength: .subtle), for: conversation())
+        #expect(try edit(subtle).strength == EditStrength.subtle.share)
+        let full = try plan(.edit(instruction: "Add snow.", target: nil, image: 0), for: conversation())
+        #expect(try edit(full).strength == 1)
+        // Face swaps and compositions always run the whole schedule.
+        let swap = try plan(.swapFace(targetImage: 0, faceImage: 1), for: conversation(uploads: 1))
+        #expect(try edit(swap).strength == 1)
+    }
+
+    @Test func onlyAFullEditOfOneImageIsChecked() throws {
+        let full = try plan(.edit(instruction: "Add snow.", target: nil, image: 0), for: conversation())
+        #expect(try edit(full).verify)
+        // A light edit shows too little to be judged, and the other actions are not edits of one image.
+        let subtle = try plan(.edit(instruction: "Add snow.", target: nil, image: 0, strength: .subtle), for: conversation())
+        #expect(try !edit(subtle).verify)
+        let swap = try plan(.swapFace(targetImage: 0, faceImage: 1), for: conversation(uploads: 1))
+        #expect(try !edit(swap).verify)
+        let composition = try plan(
+            .compose(instruction: "Put the person from image 1 in the room of image 2.", images: [1, 2], aspectRatio: .square),
+            for: conversation(uploads: 2)
+        )
+        #expect(try !edit(composition).verify)
     }
 
     @Test func editFollowsTheShapeOfItsSource() throws {
@@ -197,6 +237,26 @@ struct PipelinePlannerTests {
         #expect(plan.size == PixelSize(width: 896, height: 1152))
     }
 
+    @Test func aTakeFromAnotherPromptKeepsShapeAndQuality() throws {
+        let version = ImageVersion(
+            fileName: "image.png", description: "A fox", prompt: "A fox", seed: 3,
+            size: PixelSize(width: 1024, height: 1024), inputFiles: [],
+            action: .generate(prompt: "A fox", style: .illustration, aspectRatio: .square, quality: .draft, count: 3)
+        )
+        let plan = try PipelinePlanner(catalog: catalog, imageSize: { _ in nil })
+            .variantPlan(of: version, folder: folder, output: output, seed: 9, prompt: "A grey fox")
+        guard case .generate(let operation) = plan.step else {
+            Issue.record("Expected a generation")
+            return
+        }
+        #expect(operation.prompt == "masterpiece, best quality, score_7, safe, A grey fox")
+        #expect(operation.steps == 6)
+        #expect((operation.width, operation.height) == (1024, 1024))
+        // The take is described by its own prompt, which is what later turns read.
+        #expect(plan.description == "A grey fox")
+        #expect(plan.prompt == "A grey fox")
+    }
+
     @Test func anEditedVersionReplaysFromItsOwnInputs() throws {
         // The action still says image 2 — the chat number it was asked with — but the source comes
         // from the version's input files, so replay works however far the image has travelled.
@@ -212,6 +272,7 @@ struct PipelinePlannerTests {
         #expect(operation.model == catalog.editModel.descriptor.id)
         #expect(operation.images == ["/conversation/upload-2.png"])
         #expect(operation.maskTarget == "the sweater")
+        #expect(operation.strength == 1)
         // A single input is not numbered: the wording the edit model saw the first time comes back.
         #expect(operation.prompt == "Make the sweater red. Keep everything else in the image exactly the same.")
         #expect(plan.description == version.description)
@@ -277,6 +338,13 @@ struct PipelinePlannerTests {
         let version = ImageVersion(fileName: "image.png", description: "A take", action: .moreLikeThis(count: 4))
         #expect(throws: PipelineError.noRepeatableAction) {
             try variantPlan(version)
+        }
+    }
+
+    @Test func finishingNeverPlansOnItsOwn() {
+        // The app replays the draft's own generation at standard quality instead.
+        #expect(throws: PipelineError.noRepeatableAction) {
+            try plan(.finish, for: conversation())
         }
     }
 }

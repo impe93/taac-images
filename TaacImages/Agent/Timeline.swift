@@ -95,9 +95,41 @@ extension AspectRatio {
         case .square: "square"
         case .portrait: "portrait"
         case .landscape: "landscape"
+        case .poster: "poster"
+        case .photoPrint: "photo print"
         case .tall: "tall"
         case .wide: "wide"
+        case .panoramic: "panoramic"
         }
+    }
+}
+
+extension RenderQuality {
+    /// What the timeline adds about the quality, when it is not the standard one.
+    var timelineNote: String {
+        switch self {
+        case .draft: ", as a quick draft"
+        case .standard: ""
+        case .best: ", in high detail"
+        }
+    }
+}
+
+extension EditCheck {
+    /// The step the timeline shows after a checked edit.
+    var timelineText: String {
+        switch self {
+        case .passed: "Checked the result: the change is there"
+        case .retried: "The change was missing at first, so the edit was drawn a second time"
+        case .failed: "Checked two attempts: the change may not be there"
+        }
+    }
+
+    /// What the assistant says in place of its confirmation when the check leaves a doubt.
+    var doubt: String? {
+        self == .failed
+            ? "I tried twice, but I am not sure the change came out. Have a look, and tell me if I should try another way."
+            : nil
     }
 }
 
@@ -105,11 +137,12 @@ extension AssistantAction {
     /// The step the timeline shows for this action, in plain language — no tool names, no JSON.
     var timelineText: String {
         switch self {
-        case .generate(let prompt, let style, let ratio):
-            return "Drawing a new image — “\(prompt)”, \(style.timelineName), \(ratio.shapeName) shape"
-        case .edit(let instruction, let target, let image):
+        case .generate(let prompt, let style, let ratio, let quality, _):
+            return "Drawing a new image — “\(prompt)”, \(style.timelineName), \(ratio.shapeName) shape\(quality.timelineNote)"
+        case .edit(let instruction, let target, let image, let strength):
             let focused = target.map { ", focusing on \($0)" } ?? ""
-            return "Editing \(Self.imageName(image)) — \(instruction)\(focused)"
+            let touch = strength == .subtle ? ", with a light touch" : ""
+            return "Editing \(Self.imageName(image)) — “\(instruction)”\(focused)\(touch)"
         case .swapFace(let targetImage, let faceImage):
             return "Replacing the face on \(Self.imageName(targetImage)) with the face from \(Self.imageName(faceImage))"
         case .compose(let instruction, let images, let ratio):
@@ -118,6 +151,8 @@ extension AssistantAction {
         case .moreLikeThis(let count):
             // Only for completeness: the batch flow shows one step per take, never this one.
             return "Drawing \(count) more takes of the image"
+        case .finish:
+            return "Drawing the image again at a higher quality"
         }
     }
 

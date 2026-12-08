@@ -24,6 +24,12 @@ struct TimelineTests {
 
         let real = AssistantAction.generate(prompt: "A red fox", style: .photorealistic, aspectRatio: .wide)
         #expect(real.timelineText == "Drawing a new image — “A red fox”, photorealistic look, wide shape")
+
+        let draft = AssistantAction.generate(prompt: "A red fox", style: .photorealistic, aspectRatio: .poster, quality: .draft)
+        #expect(draft.timelineText == "Drawing a new image — “A red fox”, photorealistic look, poster shape, as a quick draft")
+        let best = AssistantAction.generate(prompt: "A red fox", style: .photorealistic, aspectRatio: .square, quality: .best)
+        #expect(best.timelineText.hasSuffix("square shape, in high detail"))
+        #expect(AssistantAction.finish.timelineText == "Drawing the image again at a higher quality")
     }
 
     @Test func everyShapeHasAName() {
@@ -32,13 +38,18 @@ struct TimelineTests {
         #expect(AspectRatio.landscape.shapeName == "landscape")
         #expect(AspectRatio.tall.shapeName == "tall")
         #expect(AspectRatio.wide.shapeName == "wide")
+        #expect(AspectRatio.poster.shapeName == "poster")
+        #expect(AspectRatio.photoPrint.shapeName == "photo print")
+        #expect(AspectRatio.panoramic.shapeName == "panoramic")
     }
 
     @Test func anEditNamesItsImageAndWhatItFocusesOn() {
         #expect(AssistantAction.edit(instruction: "Make the sky pink", target: "the sky", image: 0).timelineText
-            == "Editing the image on the canvas — Make the sky pink, focusing on the sky")
+            == "Editing the image on the canvas — “Make the sky pink”, focusing on the sky")
+        #expect(AssistantAction.edit(instruction: "Add snow", target: nil, image: 0, strength: .subtle).timelineText
+            == "Editing the image on the canvas — “Add snow”, with a light touch")
         #expect(AssistantAction.edit(instruction: "Make the sky pink", target: nil, image: 1).timelineText
-            == "Editing photo 1 — Make the sky pink")
+            == "Editing photo 1 — “Make the sky pink”")
     }
 
     @Test func aFaceSwapNamesBothPhotos() {
@@ -204,7 +215,7 @@ struct TimelineTests {
         #expect(message.steps.map(\.text) == [
             "Named this conversation “Fox”",
             "Thinking about your request",
-            "Editing photo 1 — Make the sky pink, focusing on the sky",
+            "Editing photo 1 — “Make the sky pink”, focusing on the sky",
         ])
         #expect(message.steps.allSatisfy { $0.status == .done })
     }
@@ -234,7 +245,7 @@ struct TimelineTests {
         let message = try #require(model.store.selected?.messages.last)
         #expect(message.text == "There is no image to work on yet.")
         #expect(message.steps.map(\.status) == [.done, .failed])
-        #expect(message.steps.last?.text == "Editing the image on the canvas — Make it night")
+        #expect(message.steps.last?.text == "Editing the image on the canvas — “Make it night”")
     }
 
     @Test func engineProgressReachesTheLiveTimeline() async throws {

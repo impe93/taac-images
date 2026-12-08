@@ -18,6 +18,31 @@ struct EngineProtocolTests {
         #expect(request["mask_target"] == "the car")
         #expect(request["images"] == ["/a.png"])
         #expect(request["steps"]?.int == 8)
+        // An edit runs its whole schedule unless it is asked to go lightly, and is checked only when asked.
+        #expect(request["strength"] == .number(1))
+        #expect(request["verify"] == .bool(false))
+    }
+
+    @Test func aSubtleEditSendsItsStrength() throws {
+        let operation = EditOperation(
+            model: "edit-model", prompt: "Add snow.", images: ["/a.png"], maskTarget: nil, strength: 0.65,
+            width: 1024, height: 1024, steps: 8, seed: 3, output: "/b.png"
+        )
+        let request = try JSONDecoder().decode(JSONValue.self, from: EngineProcess.line(for: operation, id: "1"))
+        #expect(request["strength"] == .number(0.65))
+    }
+
+    @Test func aCheckedEditAsksForTheCheckAndReadsHowItWent() throws {
+        let operation = EditOperation(
+            model: "edit-model", prompt: "Add snow.", images: ["/a.png"], maskTarget: nil, verify: true,
+            width: 1024, height: 1024, steps: 8, seed: 3, output: "/b.png"
+        )
+        let request = try JSONDecoder().decode(JSONValue.self, from: EngineProcess.line(for: operation, id: "1"))
+        #expect(request["verify"] == .bool(true))
+
+        let result = try JSONDecoder().decode(EngineResult.self, from: Data(#"{"path": "/b.png", "check": "retried"}"#.utf8))
+        #expect(result.check == .retried)
+        #expect(try JSONDecoder().decode(EngineResult.self, from: Data(#"{"path": "/b.png"}"#.utf8)).check == nil)
     }
 
     @Test func photosTravelWithTheirMessageAndTextAloneIsSentAsBefore() throws {

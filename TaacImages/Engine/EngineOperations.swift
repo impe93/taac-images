@@ -61,6 +61,10 @@ struct EditOperation: EngineOperation, Equatable {
     let images: [String]
     /// When set, only this region of `images[0]` is repainted; every other pixel is kept.
     let maskTarget: String?
+    /// The share of its schedule the model runs, up to 1: below 1 it starts from `images[0]` and changes it less.
+    var strength: Double = 1
+    /// When set, the model compares its result with the prompt and draws it once more if the change is missing.
+    var verify = false
     let width: Int
     let height: Int
     let steps: Int
@@ -68,7 +72,7 @@ struct EditOperation: EngineOperation, Equatable {
     let output: String
 
     private enum CodingKeys: String, CodingKey {
-        case model, prompt, images, maskTarget = "mask_target", width, height, steps, seed, output
+        case model, prompt, images, maskTarget = "mask_target", strength, verify, width, height, steps, seed, output
     }
 }
 
@@ -87,6 +91,8 @@ struct EngineProgress: Equatable {
 struct EngineResult: Decodable, Equatable {
     var text: String?
     var toolCall: ToolCall?
+    /// How the check of a verified edit went.
+    var check: EditCheck?
 
     struct ToolCall: Decodable, Equatable {
         let name: String
@@ -94,8 +100,17 @@ struct EngineResult: Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case text, toolCall = "tool_call"
+        case text, toolCall = "tool_call", check
     }
+}
+
+/// What came of comparing an edit with its instruction.
+enum EditCheck: String, Decodable {
+    case passed
+    /// The change was missing, and a second attempt from another seed brought it out.
+    case retried
+    /// The change was missing from the second attempt too.
+    case failed
 }
 
 /// The local inference engine: language model, image models and downloads.

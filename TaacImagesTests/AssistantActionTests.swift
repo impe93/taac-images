@@ -17,6 +17,23 @@ struct AssistantActionTests {
         #expect(decoded == .generate(prompt: "A red fox", style: .photorealistic, aspectRatio: .square))
     }
 
+    @Test func decodesTheQualityAndTheNumberOfImages() {
+        let decoded = action("generate_image", [
+            "prompt": "A red fox", "style": "illustration", "aspect_ratio": "2:3", "quality": "draft", "count": .number(3),
+        ])
+        #expect(decoded == .generate(prompt: "A red fox", style: .illustration, aspectRatio: .poster, quality: .draft, count: 3))
+    }
+
+    @Test func oneRequestAsksForOneToFourImages() {
+        func count(_ asked: JSONValue) -> AssistantAction? {
+            action("generate_image", ["prompt": "A red fox", "style": "illustration", "aspect_ratio": "1:1", "count": asked])
+        }
+        let one = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .square)
+        #expect(count(.number(0)) == one)
+        #expect(count(.number(9)) == .generate(prompt: "A red fox", style: .illustration, aspectRatio: .square, count: 4))
+        #expect(count("2") == .generate(prompt: "A red fox", style: .illustration, aspectRatio: .square, count: 2))
+    }
+
     @Test func generationNeedsAPrompt() {
         #expect(action("generate_image", ["prompt": "", "style": "photorealistic"]) == nil)
     }
@@ -24,6 +41,16 @@ struct AssistantActionTests {
     @Test func decodesLocalEdit() {
         let decoded = action("edit_image", ["instruction": "Make it red.", "target": " the sweater ", "image": .number(0)])
         #expect(decoded == .edit(instruction: "Make it red.", target: "the sweater", image: 0))
+    }
+
+    @Test func decodesHowFarAnEditGoes() {
+        let subtle = action("edit_image", ["instruction": "Add snow.", "image": .number(0), "subtle": .bool(true)])
+        #expect(subtle == .edit(instruction: "Add snow.", target: nil, image: 0, strength: .subtle))
+        // Anything else is a full edit, as before the argument existed.
+        let plain = action("edit_image", ["instruction": "Add snow.", "image": .number(0), "subtle": .bool(false)])
+        #expect(plain == .edit(instruction: "Add snow.", target: nil, image: 0))
+        #expect(EditStrength.full.share == 1)
+        #expect(EditStrength.subtle.share < 1)
     }
 
     @Test func withoutATargetTheWholeImageIsEdited() {
@@ -58,6 +85,48 @@ struct AssistantActionTests {
         #expect(action("more_like_this", [:]) == .moreLikeThis(count: AssistantAction.batchCount))
     }
 
+    @Test func decodesFinishingADraft() {
+        #expect(action("finish_image", [:]) == .finish)
+    }
+
+    @Test func aGeneratedImageIsRefinedOneQualityUp() {
+        let draft = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide, quality: .draft, count: 3)
+        let standard = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide)
+        let best = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide, quality: .best)
+        // One image: the other takes of a batch are not drawn again.
+        #expect(draft.refined == standard)
+        #expect(standard.refined == best)
+        #expect(best.refined == nil)
+        #expect(AssistantAction.edit(instruction: "Make it night.", target: nil, image: 0).refined == nil)
+    }
+
+    @Test func aStoredActionLeavesOutWhatTheLanguageModelLeavesOut() {
+        let plain = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide)
+        #expect(plain.toolArguments == [
+            "prompt": "A red fox", "style": "illustration", "aspect_ratio": "16:9", "quality": "standard",
+        ])
+        let edit = AssistantAction.edit(instruction: "Add snow.", target: nil, image: 0)
+        #expect(edit.toolArguments == ["instruction": "Add snow.", "image": .number(0)])
+        let subtle = AssistantAction.edit(instruction: "Add snow.", target: nil, image: 0, strength: .subtle)
+        #expect(subtle.toolArguments["subtle"] == .bool(true))
+    }
+
+    @Test func anotherTakeKeepsEverythingButThePrompt() {
+        let first = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide, quality: .best, count: 3)
+        #expect(first.replacingPrompt(with: "A grey fox")
+            == .generate(prompt: "A grey fox", style: .illustration, aspectRatio: .wide, quality: .best))
+    }
+
+    @Test func theChatSaysWhatWasMade() {
+        let one = AssistantAction.generate(prompt: "A fox", style: .illustration, aspectRatio: .square)
+        let draft = AssistantAction.generate(prompt: "A fox", style: .illustration, aspectRatio: .square, quality: .draft)
+        let three = AssistantAction.generate(prompt: "A fox", style: .illustration, aspectRatio: .square, quality: .draft, count: 3)
+        #expect(one.confirmation == "Here is your image.")
+        #expect(draft.confirmation.contains("quick draft"))
+        #expect(three.confirmation.contains("3 different takes"))
+        #expect(AssistantAction.finish.confirmation == "Here is the finished image.")
+    }
+
     @Test func aStoredBatchKeepsItsCount() {
         #expect(action("more_like_this", ["count": .number(6)]) == .moreLikeThis(count: 6))
     }
@@ -65,8 +134,11 @@ struct AssistantActionTests {
     @Test func everyActionSurvivesAJsonRoundTrip() throws {
         let actions: [AssistantAction] = [
             .generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide),
+            .generate(prompt: "A red fox", style: .photorealistic, aspectRatio: .panoramic, quality: .best, count: 3),
+            .finish,
             .edit(instruction: "Make it red.", target: "the sweater", image: 1),
             .edit(instruction: "Make it night.", target: nil, image: 0),
+            .edit(instruction: "Add snow.", target: nil, image: 0, strength: .subtle),
             .swapFace(targetImage: 0, faceImage: 1),
             .compose(instruction: "The person from image 2 in the pose of image 0.", images: [2, 0], aspectRatio: .wide),
             .compose(instruction: "No shape asked for.", images: [1], aspectRatio: nil),
@@ -108,8 +180,38 @@ struct AssistantActionTests {
         let styles = tools[0]["function"]?["parameters"]?["properties"]?["style"]?["enum"]?.array
         #expect(styles == ["photorealistic", "illustration"])
         #expect(tools.compactMap { $0["function"]?["name"]?.string } == [
-            "generate_image", "edit_image", "swap_face", "compose_images", "more_like_this",
+            "generate_image", "edit_image", "swap_face", "compose_images", "more_like_this", "finish_image",
         ])
+    }
+
+    @Test func everyShapeAndQualityIsOfferedToTheLanguageModel() {
+        let properties = AssistantTools.definitions(styles: ImageStyle.allCases)[0]["function"]?["parameters"]?["properties"]
+        #expect(properties?["aspect_ratio"]?["enum"]?.array == ["1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "21:9"])
+        #expect(properties?["quality"]?["enum"]?.array == ["draft", "standard", "best"])
+    }
+
+    @Test func whatUsuallyStaysAsItIsNeedNotBeWritten() {
+        let tools = AssistantTools.definitions(styles: ImageStyle.allCases)
+        #expect(tools[0]["function"]?["parameters"]?["required"]?.array == ["prompt", "style", "aspect_ratio", "quality"])
+        #expect(tools[1]["function"]?["parameters"]?["required"]?.array == ["instruction", "image"])
+        #expect(tools[1]["function"]?["parameters"]?["properties"]?["subtle"]?["type"] == "boolean")
+    }
+
+    @Test func everyShapeIsAboutOneMegapixelInMultiplesOf32() {
+        for ratio in AspectRatio.allCases {
+            let size = ratio.size
+            #expect(size.width.isMultiple(of: 32) && size.height.isMultiple(of: 32))
+            #expect(abs(Double(size.width * size.height) / Double(1024 * 1024) - 1) < 0.06)
+            // The pixels really have the shape the ratio names.
+            let named = ratio.rawValue.split(separator: ":").compactMap { Double($0) }
+            #expect(abs(ratio.shape - named[0] / named[1]) < 0.06)
+        }
+    }
+
+    @Test func theBestQualityDoublesThePixels() {
+        #expect(AspectRatio.square.size.scaled(by: RenderQuality.best.scale) == PixelSize(width: 1440, height: 1440))
+        #expect(AspectRatio.portrait.size.scaled(by: RenderQuality.best.scale) == PixelSize(width: 1248, height: 1600))
+        #expect(AspectRatio.wide.size.scaled(by: RenderQuality.draft.scale) == AspectRatio.wide.size)
     }
 
     @Test func editSizeKeepsTheShapeAtOneMegapixel() {
@@ -121,6 +223,8 @@ struct AssistantActionTests {
         #expect(PixelSize(width: 1024, height: 1024).aspectRatio == .square)
         #expect(PixelSize(width: 896, height: 1152).aspectRatio == .portrait)
         #expect(PixelSize(width: 1344, height: 768).aspectRatio == .wide)
+        #expect(PixelSize(width: 832, height: 1248).aspectRatio == .poster)
+        #expect(PixelSize(width: 2208, height: 928).aspectRatio == .panoramic)
         // An upload's own shape falls to the closest standard ratio.
         #expect(PixelSize(width: 640, height: 480).aspectRatio == .landscape)
     }

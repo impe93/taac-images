@@ -10,14 +10,17 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import mlx.core as mx
 import numpy as np
+from mlx_lm.tool_parsers import gemma4
 from PIL import Image
 
 from taac_engine import pool as pool_module
 from taac_engine.__main__ import Reporter
-from taac_engine.chat import marked_strings, no_reasoning, split_tool_call
+from taac_engine.chat import marked_strings, no_media_marks, no_reasoning, split_tool_call
+from taac_engine import images
 from taac_engine.images import _keep_untouched
 from taac_engine.pool import ModelPool
 from taac_engine.vision import with_image_parts
@@ -48,6 +51,23 @@ class NoReasoningTests(unittest.TestCase):
             think_start = None
 
         self.assertEqual(no_reasoning(Tokenizer), [])
+
+
+class NoMediaMarksTests(unittest.TestCase):
+    def test_the_marks_of_photos_and_audio_cannot_be_sampled(self):
+        class Tokenizer:
+            encode = staticmethod(lambda text, add_special_tokens: {"<image|>": [1], "<audio|>": [4]}[text])
+
+        logits = mx.zeros((1, 5))
+        for process in no_media_marks(Tokenizer):
+            logits = process(mx.array([0]), logits)
+        self.assertEqual(logits.tolist(), [[0, float("-inf"), 0, 0, float("-inf")]])
+
+    def test_a_model_that_spells_them_out_is_left_alone(self):
+        class Tokenizer:
+            encode = staticmethod(lambda text, add_special_tokens: [7, 8, 9])
+
+        self.assertEqual(no_media_marks(Tokenizer), [])
 
 
 class MarkedStringsTests(unittest.TestCase):
@@ -84,7 +104,17 @@ class MarkedStringsTests(unittest.TestCase):
 
 
 class SplitToolCallTests(unittest.TestCase):
-    tools = [{"type": "function", "function": {"name": "generate_image"}}]
+    tools = [
+        {"type": "function", "function": {"name": name, "parameters": {
+            "properties": dict.fromkeys(required + optional, {}), "required": required,
+        }}}
+        for name, required, optional in [
+            ("generate_image", ["prompt", "style"], ["quality"]),
+            ("edit_image", ["instruction"], ["target"]),
+            ("more_like_this", [], []),
+            ("finish_image", [], []),
+        ]
+    ]
 
     def test_plain_text_is_returned_trimmed(self):
         self.assertEqual(split_tool_call("  Hello.  ", FakeTokenizer, self.tools), {"text": "Hello."})
@@ -98,9 +128,30 @@ class SplitToolCallTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             split_tool_call("<|tool_call>not json<tool_call|>", FakeTokenizer, self.tools)
 
+    def test_an_argument_name_written_twice_is_read_once(self):
+        tokenizer = SimpleNamespace(
+            tool_call_start=gemma4.tool_call_start, tool_call_end=gemma4.tool_call_end,
+            tool_parser=gemma4.parse_tool_call,
+        )
+        text = '<|tool_call>call:generate_image{count:4,prompt,prompt:<|"|>Four covers, each one new<|"|>}<tool_call|>'
+        self.assertEqual(split_tool_call(text, tokenizer, self.tools), {"text": "", "tool_call": {
+            "name": "generate_image", "arguments": {"count": 4, "prompt": "Four covers, each one new"},
+        }})
+
     def test_without_tools_the_markup_is_just_text(self):
         text = "<|tool_call>{}<tool_call|>"
         self.assertEqual(split_tool_call(text, FakeTokenizer, None), {"text": text})
+
+    def test_arguments_written_alone_are_a_call_to_the_tool_they_belong_to(self):
+        arguments = {"prompt": "A fox", "style": "illustration", "quality": "best"}
+        self.assertEqual(
+            split_tool_call(json.dumps(arguments, indent=2), FakeTokenizer, self.tools),
+            {"text": "", "tool_call": {"name": "generate_image", "arguments": arguments}},
+        )
+
+    def test_json_that_is_no_tools_arguments_stays_text(self):
+        for answer in ['{"prompt": "A fox"}', '{"prompt": "A fox", "style": "x", "size": 3}', "{}", "[1, 2]", '"A fox"']:
+            self.assertEqual(split_tool_call(answer, FakeTokenizer, self.tools), {"text": answer})
 
 
 class ImagePartsTests(unittest.TestCase):
@@ -144,6 +195,58 @@ class KeepUntouchedTests(unittest.TestCase):
     def test_a_global_edit_is_left_alone(self):
         edited = Image.fromarray((self.rendered * 0.4).astype(np.uint8))  # the whole image darkened
         self.assertIs(_keep_untouched(self.source, edited), edited)
+
+
+class EditTests(unittest.TestCase):
+    """The edit request, with the edit model replaced by one that paints a white square on the source."""
+
+    def setUp(self):
+        folder = Path(tempfile.mkdtemp())
+        random = np.random.default_rng(0)
+        self.source = random.integers(60, 200, (256, 256, 3), dtype=np.uint8)
+        Image.fromarray(self.source).save(folder / "source.png")
+        rendered = np.clip(self.source.astype(int) + random.integers(-4, 5, (256, 256, 3)), 0, 255)
+        rendered[96:160, 96:160] = 255
+        self.calls = []
+        self.verification = {"verified": True, "retries": 0}
+        model = SimpleNamespace(
+            progress=SimpleNamespace(report=None),
+            generate_image=lambda **options: self.calls.append(options)
+            or SimpleNamespace(image=Image.fromarray(rendered.astype(np.uint8)), verification=self.verification),
+        )
+        self.pool = SimpleNamespace(is_loaded=lambda repo: True, get=lambda repo, load: model)
+        self.request = {
+            "model": "a/edit", "seed": 1, "prompt": "Add a white square.", "steps": 8, "width": 256, "height": 256,
+            "images": [str(folder / "source.png")], "output": str(folder / "edited.png"),
+        }
+
+    def edit(self, **options) -> dict:
+        report = SimpleNamespace(progress=lambda stage, fraction=None: None)
+        return images.edit({**self.request, **options}, report, self.pool)
+
+    def edited(self, **options) -> np.ndarray:
+        return np.asarray(Image.open(self.edit(**options)["path"]))
+
+    def test_a_full_edit_runs_the_whole_schedule_and_restores_what_it_left_alone(self):
+        result = self.edited()
+        self.assertEqual(self.calls[0]["strength"], 1)
+        self.assertTrue((result[:64] == self.source[:64]).all())
+
+    def test_a_light_edit_runs_its_share_of_the_schedule_and_is_kept_as_drawn(self):
+        result = self.edited(strength=0.65)
+        self.assertEqual(self.calls[0]["strength"], 0.65)
+        self.assertFalse((result[:64] == self.source[:64]).all())
+
+    def test_an_edit_is_not_checked_unless_asked(self):
+        self.assertNotIn("check", self.edit())
+        self.assertFalse(self.calls[0]["verify"])
+
+    def test_a_checked_edit_tells_how_the_check_went(self):
+        outcomes = {"passed": (True, 0), "retried": (True, 1), "failed": (False, 1)}
+        for check, (verified, retries) in outcomes.items():
+            self.verification = {"verified": verified, "retries": retries}
+            self.assertEqual(self.edit(verify=True)["check"], check)
+        self.assertEqual((self.calls[-1]["verify"], self.calls[-1]["verify_retries"]), (True, 1))
 
 
 class ModelPoolTests(unittest.TestCase):

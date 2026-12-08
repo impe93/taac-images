@@ -455,6 +455,164 @@ struct AppModelTests {
         #expect(model.store.conversations.flatMap(\.messages).isEmpty)
     }
 
+    // MARK: - Drafts
+
+    @Test func finishingADraftRendersTheSamePictureAtFullQuality() async throws {
+        let engine = FakeEngine()
+        engine.script = [
+            Fixture.names(title: "Fox", summary: "A fox"),
+            Fixture.toolCall("generate_image", [
+                "prompt": "A red fox", "style": "photorealistic", "aspect_ratio": "3:4", "quality": "draft", "count": .number(1),
+            ]),
+            EngineResult(),  // the draft is drawn
+            Fixture.toolCall("finish_image", [:]),
+        ]
+        let model = readyModel(engine: engine)
+
+        await model.send("A quick draft of a fox")
+        #expect(model.store.selected?.selectedVersion?.isDraft == true)
+        await model.send("I like it, finish it")
+
+        let generations = engine.operations(of: GenerateOperation.self)
+        try #require(generations.count == 2)
+        #expect(generations.map(\.steps) == [4, 9])
+        #expect(generations[0].seed == generations[1].seed)
+        #expect(generations[0].prompt == generations[1].prompt)
+        #expect((generations[0].width, generations[0].height) == (generations[1].width, generations[1].height))
+
+        let conversation = try #require(model.store.selected)
+        #expect(conversation.versions.count == 2)
+        let finished = try #require(conversation.selectedVersion)
+        #expect(finished.id == conversation.versions.last?.id)
+        #expect(!finished.isDraft)
+        #expect(finished.action == .generate(prompt: "A red fox", style: .photorealistic, aspectRatio: .portrait))
+        #expect(finished.seed == conversation.versions.first?.seed)
+        #expect(conversation.messages.last?.text == "Here is the finished image.")
+    }
+
+    @Test func askingForHighQualityDrawsAFinishedImageAgainOnALargerCanvas() async throws {
+        let engine = FakeEngine()
+        let model = await withGeneratedImage(engine: engine)
+        engine.results["chat"] = Fixture.toolCall("finish_image", [:])
+
+        await model.send("Make it high quality")
+
+        let generations = engine.operations(of: GenerateOperation.self)
+        try #require(generations.count == 2)
+        #expect((generations[1].width, generations[1].height) == (1440, 1440))
+        #expect(generations[1].seed == generations[0].seed)
+        #expect(generations[1].prompt == generations[0].prompt)
+        // A larger canvas does not give the same picture, and the chat says so.
+        #expect(model.store.selected?.messages.last?.text.contains("drawn afresh") == true)
+
+        // Above the best quality there is nothing.
+        await model.send("Even better")
+        #expect(engine.operations(of: GenerateOperation.self).count == 2)
+        #expect(model.store.selected?.messages.last?.text == PipelineError.noHigherQuality.errorDescription)
+    }
+
+    // MARK: - Checked edits
+
+    /// A conversation where an uploaded photo was edited and the check of the edit went as given.
+    private func withCheckedEdit(_ check: EditCheck) async -> AppModel {
+        let engine = FakeEngine()
+        engine.results["chat"] = Fixture.toolCall("edit_image", ["instruction": "Add a red bird.", "image": .number(1)])
+        engine.results["edit"] = EngineResult(check: check)
+        let model = readyModel(engine: engine)
+        model.attach([Fixture.image(width: 640, height: 480, in: Fixture.folder())])
+        await model.send("Add a red bird")
+        return model
+    }
+
+    @Test func aSecondAttemptIsToldInTheTimeline() async throws {
+        let message = try #require(await withCheckedEdit(.retried).store.selected?.messages.last)
+        #expect(message.steps.last?.text == EditCheck.retried.timelineText)
+        #expect(message.text == "Done, the image is updated.")
+    }
+
+    @Test func anEditThatFailsItsCheckIsNotCalledDone() async throws {
+        let model = await withCheckedEdit(.failed)
+        let message = try #require(model.store.selected?.messages.last)
+        #expect(message.text == EditCheck.failed.doubt)
+        #expect(message.steps.last?.text == EditCheck.failed.timelineText)
+        // The image is still there to look at.
+        #expect(model.store.selected?.versions.count == 1)
+    }
+
+    // MARK: - Several images at once
+
+    /// A conversation where the user asked for three foxes: one on the canvas, two in the batch.
+    private func withThreeTakes(engine: FakeEngine) async -> AppModel {
+        engine.script = [
+            Fixture.names(title: "Foxes", summary: "Three foxes"),
+            Fixture.toolCall("generate_image", [
+                "prompt": "Three foxes: red, grey, white", "style": "illustration", "aspect_ratio": "1:1",
+                "quality": "draft", "count": .number(3),
+            ]),
+            EngineResult(text: "A red fox"),
+            EngineResult(text: "A grey fox"),
+            EngineResult(text: "A white fox"),
+        ]
+        let model = readyModel(engine: engine)
+        await model.send("Three foxes to choose from")
+        return model
+    }
+
+    @Test func severalImagesAreDrawnFromDifferentPrompts() async throws {
+        let engine = FakeEngine()
+        let model = await withThreeTakes(engine: engine)
+
+        let generations = engine.operations(of: GenerateOperation.self)
+        let prefix = "masterpiece, best quality, score_7, safe, "
+        #expect(generations.map(\.prompt) == ["A red fox", "A grey fox", "A white fox"].map { prefix + $0 })
+        // Every take has the quality and the shape that were asked for, and its own seed.
+        #expect(generations.allSatisfy { $0.steps == 6 && ($0.width, $0.height) == (1024, 1024) })
+        #expect(Set(generations.map(\.seed)).count == 3)
+
+        // The language model is asked once per image, each time with the assistant's notes and every
+        // prompt written so far.
+        let takes = engine.operations(of: ChatOperation.self).suffix(3)
+        #expect(takes.allSatisfy { $0.tools.isEmpty })
+        #expect(takes.first?.messages.last?.content == PromptVariator.brief(
+            request: "Three foxes to choose from", notes: "Three foxes: red, grey, white", prompts: []
+        ))
+        #expect(takes.last?.messages.last?.content == PromptVariator.brief(
+            request: "Three foxes to choose from", notes: "Three foxes: red, grey, white", prompts: ["A red fox", "A grey fox"]
+        ))
+
+        let conversation = try #require(model.store.selected)
+        #expect(conversation.versions.map(\.prompt) == ["A red fox"])
+        let batch = try #require(conversation.messages.last?.variantBatch)
+        #expect(batch.parentVersionID == conversation.versions.first?.id)
+        #expect(batch.items.map(\.prompt) == ["A grey fox", "A white fox"])
+        #expect(conversation.messages.last?.text.contains("3 different takes") == true)
+    }
+
+    @Test func aChosenTakeIsDescribedByItsOwnPrompt() async throws {
+        let engine = FakeEngine()
+        let model = await withThreeTakes(engine: engine)
+        let conversation = try #require(model.store.selected)
+        let take = try #require(conversation.messages.last?.variantBatch?.items.last)
+
+        model.choose(take, in: conversation.id)
+
+        let promoted = try #require(model.store.selected?.selectedVersion)
+        #expect(promoted.fileName == take.fileName)
+        #expect(promoted.prompt == "A white fox")
+        #expect(promoted.description == "A white fox")
+        // It replays, and finishes, from its own prompt.
+        #expect(promoted.action == .generate(prompt: "A white fox", style: .illustration, aspectRatio: .square, quality: .draft))
+        #expect(promoted.isDraft)
+    }
+
+    @Test func oneImageNeedsNoOtherTakes() async throws {
+        let engine = FakeEngine()
+        let model = await withGeneratedImage(engine: engine)
+
+        #expect(engine.operations(of: ChatOperation.self).count == 2)
+        #expect(model.store.selected?.messages.last?.variantBatch == nil)
+    }
+
     @Test func moreLikeThisWithoutAnImageIsExplainedInTheChat() async {
         let engine = FakeEngine()
         engine.results["chat"] = Fixture.toolCall("more_like_this", [:])

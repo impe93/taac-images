@@ -102,6 +102,14 @@ def edit(request: dict, report, pool) -> dict:
     With a `mask_target`, the model locates that region and repaints only it: every pixel outside is
     copied from the source. Without one, or if the region cannot be found, the whole image is edited
     and the parts that came back unchanged are restored from the source.
+
+    A `strength` below 1 runs only that share of the schedule, starting from the source instead of
+    from noise: the change is applied lightly and the image stays close to what it was. Such an edit
+    moves the whole picture a little, so nothing in it counts as unchanged and nothing is restored.
+
+    With `verify`, the model compares its result with the prompt and, when the change is not there,
+    draws it once more from the next seed. The result's `check` tells how that went: "passed",
+    "retried" when the second attempt brought the change out, "failed" when neither did.
     """
     model = _load(
         request,
@@ -119,10 +127,15 @@ def edit(request: dict, report, pool) -> dict:
             height=request["height"],
             image_paths=request["images"],
             auto_mask=mask_target,
+            strength=strength,
+            verify=verify,
+            verify_retries=1,
             output_resolution=MASKED_REFERENCE if mask_target else REFERENCE,
         )
 
     mask_target = request.get("mask_target")
+    strength = request.get("strength", 1)
+    verify = request.get("verify", False)
     try:
         image = run(mask_target)
     except ValueError as error:
@@ -132,6 +145,10 @@ def edit(request: dict, report, pool) -> dict:
         image = run(None)
 
     edited = image.image.convert("RGB")
-    if not mask_target:
+    if not mask_target and strength == 1:
         edited = _keep_untouched(open_oriented(request["images"][0]).convert("RGB"), edited)
-    return _save(edited, request["output"])
+    result = _save(edited, request["output"])
+    if verify:
+        passed = "retried" if image.verification["retries"] else "passed"
+        result["check"] = passed if image.verification["verified"] else "failed"
+    return result
