@@ -29,7 +29,7 @@ struct TimelineTests {
         #expect(draft.timelineText == "Drawing a new image — “A red fox”, photorealistic look, poster shape, as a quick draft")
         let best = AssistantAction.generate(prompt: "A red fox", style: .photorealistic, aspectRatio: .square, quality: .best)
         #expect(best.timelineText.hasSuffix("square shape, in high detail"))
-        #expect(AssistantAction.finish.timelineText == "Drawing the image again at a higher quality")
+        #expect(AssistantAction.finish.timelineText == "Enlarging the image on the canvas — the same picture at a higher resolution")
     }
 
     @Test func everyShapeHasAName() {

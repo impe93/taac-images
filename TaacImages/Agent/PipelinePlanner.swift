@@ -4,6 +4,7 @@ import Foundation
 enum PipelineStep: Equatable {
     case generate(GenerateOperation)
     case edit(EditOperation)
+    case upscale(UpscaleOperation)
 }
 
 struct PipelinePlan: Equatable {
@@ -20,6 +21,7 @@ struct PipelinePlan: Equatable {
         switch step {
         case .generate(let operation): PixelSize(width: operation.width, height: operation.height)
         case .edit(let operation): PixelSize(width: operation.width, height: operation.height)
+        case .upscale(let operation): PixelSize(width: operation.width, height: operation.height)
         }
     }
 }
@@ -32,10 +34,10 @@ enum PipelineError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .noHigherQuality: "The image on the canvas cannot be drawn at a higher quality."
+        case .noHigherQuality: "The image on the canvas is already at its highest quality."
         case .noImageToEdit: "There is no image to work on yet."
         case .unknownImage(let number): "Image \(number) does not exist in this conversation."
-        case .noRepeatableAction: "This image was not made by the app, so it has no action to repeat."
+        case .noRepeatableAction: "More takes can only be drawn of an image the app generated or edited, not of an enlarged one."
         }
     }
 }
@@ -44,7 +46,7 @@ enum PipelineError: LocalizedError, Equatable {
 ///
 /// Routing rule: new images come from the generation model that matches the style; anything that must
 /// respect existing pixels goes to the edit model, masked to a region whenever the change is local so the
-/// rest of the image is kept exactly as it was.
+/// rest of the image is kept exactly as it was; an image that only has to grow goes to the upscale model.
 struct PipelinePlanner {
     let catalog: ModelCatalog
     /// Pixel size of an image file.
@@ -145,8 +147,28 @@ struct PipelinePlanner {
                 inputFiles: sources.map(\.fileName)
             )
 
-        case .moreLikeThis, .finish:
-            // Neither plans on its own: both replay the action of the image on the canvas.
+        case .finish:
+            // A draft is finished by drawing it again (`AssistantAction.finished`): here the image is enlarged as it is.
+            let base = try source(0)
+            let current = imageSize(base.url) ?? AspectRatio.square.size
+            let size = current.enlarged
+            guard size.width > current.width else { throw PipelineError.noHigherQuality }
+            return PipelinePlan(
+                step: .upscale(UpscaleOperation(
+                    model: catalog.upscaleModel.id,
+                    image: base.url.path,
+                    width: size.width,
+                    height: size.height,
+                    seed: seed,
+                    output: output.path
+                )),
+                description: base.description,
+                prompt: conversation.selectedVersion?.prompt ?? "",
+                inputFiles: [base.fileName]
+            )
+
+        case .moreLikeThis:
+            // Does not plan on its own: it replays the action of the image on the canvas.
             throw PipelineError.noRepeatableAction
         }
     }
@@ -294,7 +316,7 @@ struct PipelinePlanner {
             )
 
         case .moreLikeThis, .finish:
-            // Never stored on a version: a version keeps the action that drew it, never one that replays.
+            // A batch is never stored on a version, and an enlarged image has no drawing of its own to repeat.
             throw PipelineError.noRepeatableAction
         }
     }

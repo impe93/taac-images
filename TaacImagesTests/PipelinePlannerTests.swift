@@ -341,10 +341,44 @@ struct PipelinePlannerTests {
         }
     }
 
-    @Test func finishingNeverPlansOnItsOwn() {
-        // The app replays the draft's own generation at standard quality instead.
+    // MARK: - Enlarging
+
+    @Test func finishingEnlargesTheImageOnTheCanvasAsItIs() throws {
+        let plan = try plan(.finish, for: conversation())
+        #expect(plan.step == .upscale(UpscaleOperation(
+            model: "numz/SeedVR2_comfyUI",
+            image: "/conversation/canvas.png",
+            width: 1792,
+            height: 2304,
+            seed: 7,
+            output: "/conversation/next.png"
+        )))
+        // The picture is the same one: it keeps its description, and reads the image it grew from.
+        #expect(plan.description == "A woman in a cafe")
+        #expect(plan.inputFiles == ["canvas.png"])
+        #expect(plan.size == PixelSize(width: 1792, height: 2304))
+    }
+
+    @Test func anUploadedPhotoIsEnlargedWhenTheCanvasIsEmpty() throws {
+        let plan = try plan(.finish, for: conversation(canvas: false, uploads: 2), imageSize: PixelSize(width: 800, height: 600))
+        guard case .upscale(let operation) = plan.step else {
+            Issue.record("An upload is enlarged, not drawn again")
+            return
+        }
+        #expect(operation.image == "/conversation/upload-2.png")
+        #expect((operation.width, operation.height) == (2368, 1792))
+    }
+
+    @Test func anImageThatIsLargeAlreadyCannotGrowFurther() {
+        #expect(throws: PipelineError.noHigherQuality) {
+            try plan(.finish, for: conversation(), imageSize: PixelSize(width: 1792, height: 2304))
+        }
+    }
+
+    @Test func anEnlargedImageHasNoDrawingToRepeat() {
+        let version = ImageVersion(fileName: "large.png", description: "A fox", inputFiles: ["image.png"], action: .finish)
         #expect(throws: PipelineError.noRepeatableAction) {
-            try plan(.finish, for: conversation())
+            try variantPlan(version)
         }
     }
 }

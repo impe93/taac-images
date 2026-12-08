@@ -63,6 +63,7 @@ def main() -> None:
         "chat": chat.chat,
         "generate": images.generate,
         "edit": images.edit,
+        "upscale": images.upscale,
     }
 
     for line in sys.stdin:

@@ -8,6 +8,8 @@ struct ModelDescriptor: Identifiable, Hashable {
     let summary: String
     let sizeGB: Double
     let license: License
+    /// The files of the repository the model is made of. `nil` when it is the whole repository.
+    var files: [String]?
 
     struct License: Hashable {
         let name: String
@@ -89,6 +91,8 @@ struct LanguageModel: Identifiable, Hashable {
 struct ModelCatalog {
     let generationModels: [GenerationModel]
     let editModel: EditModel
+    /// Enlarges an image and keeps what it shows.
+    let upscaleModel: ModelDescriptor
     /// Ordered from lightest to most capable; the ones that are never recommended come last.
     let languageModels: [LanguageModel]
 
@@ -108,7 +112,7 @@ struct ModelCatalog {
 
     /// Image models every installation needs, whatever the chosen language model.
     var imageModels: [ModelDescriptor] {
-        generationModels.map(\.descriptor) + [editModel.descriptor]
+        generationModels.map(\.descriptor) + [editModel.descriptor, upscaleModel]
     }
 }
 
@@ -212,6 +216,14 @@ extension ModelCatalog {
                 When the result is a new scene rather than an edit of one of the images, describe that scene as \
                 well: the place, the light and the framing.
                 """
+        ),
+        upscaleModel: ModelDescriptor(
+            id: "numz/SeedVR2_comfyUI",
+            name: "SeedVR2 3B",
+            summary: "Enlarges images to high resolution",
+            sizeGB: 7.3,
+            license: .apache2,
+            files: ["seedvr2_ema_3b_fp16.safetensors", "ema_vae_fp16.safetensors"]
         ),
         languageModels: [
             LanguageModel(

@@ -152,7 +152,7 @@ extension AssistantAction {
             // Only for completeness: the batch flow shows one step per take, never this one.
             return "Drawing \(count) more takes of the image"
         case .finish:
-            return "Drawing the image again at a higher quality"
+            return "Enlarging the image on the canvas — the same picture at a higher resolution"
         }
     }
 

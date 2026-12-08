@@ -54,6 +54,11 @@ struct ConversationDetailView: View {
                                 )
                             }
                         }
+                        if case .finish = conversation.selectedVersion?.action {
+                            section("Quality") {
+                                row("High", detail: "Enlarged, same picture")
+                            }
+                        }
                     }
                 }
                 .scrollIndicators(.never)

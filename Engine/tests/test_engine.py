@@ -8,9 +8,11 @@ Run with the embedded runtime, from the repository root:
 import io
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import mlx.core as mx
 import numpy as np
@@ -18,6 +20,7 @@ from mlx_lm.tool_parsers import gemma4
 from PIL import Image
 
 from taac_engine import pool as pool_module
+from taac_engine import download as download_module
 from taac_engine.__main__ import Reporter
 from taac_engine.chat import marked_strings, no_media_marks, no_reasoning, split_tool_call
 from taac_engine import images
@@ -247,6 +250,71 @@ class EditTests(unittest.TestCase):
             self.verification = {"verified": verified, "retries": retries}
             self.assertEqual(self.edit(verify=True)["check"], check)
         self.assertEqual((self.calls[-1]["verify"], self.calls[-1]["verify_retries"]), (True, 1))
+
+
+class UpscaleTests(unittest.TestCase):
+    """The upscale request, with the model replaced by one that only resizes."""
+
+    def test_the_image_comes_back_at_exactly_the_size_asked_for(self):
+        folder = Path(tempfile.mkdtemp())
+        Image.new("RGB", (300, 200)).save(folder / "source.png")
+        calls, stages = [], []
+        # Told the shorter side, the model keeps the proportions and lands a few pixels off on the longer one.
+        model = SimpleNamespace(
+            generate_image=lambda **options: calls.append(options)
+            or SimpleNamespace(image=Image.new("RGB", (options["resolution"] * 3 // 2 - 2, options["resolution"]))),
+        )
+        pool = SimpleNamespace(is_loaded=lambda repo: False, get=lambda repo, load: model)
+        request = {
+            "model": "a/upscale", "seed": 3, "image": str(folder / "source.png"), "width": 608, "height": 416,
+            "output": str(folder / "large.png"),
+        }
+        report = SimpleNamespace(progress=lambda stage, fraction=None: stages.append((stage, fraction)))
+        result = images.upscale(request, report, pool)
+
+        self.assertEqual(calls, [{"seed": 3, "image_path": request["image"], "resolution": 416}])
+        # Its one step says nothing about how far the work is: no fraction is reported.
+        self.assertEqual(stages, [("loading", None), ("rendering", None)])
+        with Image.open(result["path"]) as large:
+            self.assertEqual(large.size, (608, 416))
+
+
+class DownloadTests(unittest.TestCase):
+    def download(self, **options) -> tuple[list, mock.Mock]:
+        """Downloads a repository of two files, 30 and 70 bytes. Returns the fractions reported and the fetch."""
+        folder = Path(tempfile.mkdtemp())
+        (folder / "wanted.safetensors").write_bytes(bytes(30))
+        siblings = [
+            SimpleNamespace(rfilename="wanted.safetensors", size=30),
+            SimpleNamespace(rfilename="other.safetensors", size=70),
+        ]
+        fractions = []
+        reported = threading.Event()
+        # The fetch lasts until the watcher has looked at the folder once.
+        fetch = mock.Mock(side_effect=lambda *arguments, **keywords: reported.wait(5))
+        with (
+            mock.patch.object(download_module, "HfApi", lambda: SimpleNamespace(
+                model_info=lambda repo, files_metadata: SimpleNamespace(siblings=siblings)
+            )),
+            mock.patch.object(download_module, "snapshot_download", fetch),
+        ):
+            download_module.download(
+                {"repo": "a/model", **options},
+                SimpleNamespace(progress=lambda stage, fraction=None: fractions.append(fraction) or reported.set()),
+                SimpleNamespace(path=lambda repo: folder),
+            )
+        self.assertTrue((folder / download_module.COMPLETION_MARKER).exists())
+        return fractions, fetch
+
+    def test_a_whole_repository_is_measured_against_all_its_files(self):
+        fractions, fetch = self.download()
+        self.assertEqual(fractions[0], 0.3)
+        self.assertIsNone(fetch.call_args.kwargs["allow_patterns"])
+
+    def test_a_model_that_names_its_files_downloads_and_measures_only_those(self):
+        fractions, fetch = self.download(files=["wanted.safetensors"])
+        self.assertEqual(fractions[0], 1.0)
+        self.assertEqual(fetch.call_args.kwargs["allow_patterns"], ["wanted.safetensors"])
 
 
 class ModelPoolTests(unittest.TestCase):

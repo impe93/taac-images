@@ -114,7 +114,15 @@ struct AssistantTests {
     }
 
     @Test func anEmptyCanvasIsStated() {
-        #expect(Assistant.state(of: conversation("A fox")).contains("the canvas is empty"))
+        #expect(Assistant.state(of: conversation("A fox")).contains("the canvas is empty (there is no image 0)"))
+    }
+
+    @Test func aCanvasThatShowsAnUploadedPhotoIsStated() {
+        var conversation = conversation("Make it high quality")
+        conversation.messages[0].attachments = [Attachment(fileName: "photo.png")]
+        #expect(Assistant.state(of: conversation).contains(
+            "the canvas shows the photo uploaded last (there is no image 0). Photos uploaded by the user: image 1"
+        ))
     }
 
     @Test func onlyRecentTurnsAreSent() {
@@ -148,7 +156,7 @@ struct AssistantTests {
         #expect(!blind.contains("You can see them"))
         #expect(sighted.contains("numbered in upload order. You can see them"))
         #expect(sighted.contains("placed into a scene."))
-        #expect(sighted.contains("an image on the canvas.\n- A photo can also be only a reference"))
+        #expect(sighted.contains("it works on that photo.\n- A photo can also be only a reference"))
         #expect(sighted.count > blind.count)
     }
 }

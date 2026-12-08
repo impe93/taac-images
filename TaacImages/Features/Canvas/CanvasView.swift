@@ -52,8 +52,8 @@ private struct VersionStrip: View {
             HStack {
                 Text("Image versions")
                 Spacer()
-                // Only for images the app made: an uploaded photo has no action to take again.
-                if conversation.selectedVersion?.action != nil {
+                // Only for images the app drew: an uploaded photo or an enlarged image has no drawing to take again.
+                if let action = conversation.selectedVersion?.action, action != .finish {
                     Button {
                         Task { await model.explore() }
                     } label: {

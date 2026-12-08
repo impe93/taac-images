@@ -185,15 +185,15 @@ final class AppModel {
                     batch = try await drawVariants(of: parent, count: count, conversationID: id, onProgress: report)
 
                 case .finish:
-                    // The image's own prompt and seed, one quality up. A draft comes back as the same
-                    // picture, finished; the best quality has a larger canvas, which is drawn afresh.
-                    guard let image = conversation.selectedVersion, let refined = image.action?.refined else {
-                        throw PipelineError.noHigherQuality
-                    }
-                    timeline.begin(action.timelineText)
-                    try await render(refined, seed: image.seed, in: conversation, onProgress: report)
-                    if !image.isDraft {
-                        note = "Here it is in high detail. The larger canvas is drawn afresh, so some details are not as they were."
+                    // A draft comes back as the same picture, drawn in full from its own prompt and seed.
+                    // Any other image is enlarged as it is.
+                    if let draft = conversation.selectedVersion, let finished = draft.action?.finished {
+                        timeline.begin("Drawing the draft again in full")
+                        try await render(finished, seed: draft.seed, in: conversation, onProgress: report)
+                        note = "Here is the finished image."
+                    } else {
+                        timeline.begin(action.timelineText)
+                        try await render(action, in: conversation, onProgress: report)
                     }
 
                 case .generate(let notes, let style, _, _, let count) where count > 1:
@@ -283,6 +283,7 @@ final class AppModel {
         switch plan.step {
         case .generate(let operation): return try await engine.run(operation, onProgress: onProgress)
         case .edit(let operation): return try await engine.run(operation, onProgress: onProgress)
+        case .upscale(let operation): return try await engine.run(operation, onProgress: onProgress)
         }
     }
 

@@ -28,6 +28,7 @@ struct AppModelTests {
             "mflux-community/z-image-turbo-mflux-q8",
             "mflux-community/anima-turbo-mflux-q8",
             "mflux-community/qwen-image-2-1-turbo-mflux-q6",
+            "numz/SeedVR2_comfyUI",
         ])
     }
 
@@ -490,24 +491,59 @@ struct AppModelTests {
         #expect(conversation.messages.last?.text == "Here is the finished image.")
     }
 
-    @Test func askingForHighQualityDrawsAFinishedImageAgainOnALargerCanvas() async throws {
+    @Test func askingForHighQualityEnlargesTheImageInsteadOfDrawingItAgain() async throws {
         let engine = FakeEngine()
         let model = await withGeneratedImage(engine: engine)
+        let original = try #require(model.store.selected?.selectedVersion)
         engine.results["chat"] = Fixture.toolCall("finish_image", [:])
 
         await model.send("Make it high quality")
 
-        let generations = engine.operations(of: GenerateOperation.self)
-        try #require(generations.count == 2)
-        #expect((generations[1].width, generations[1].height) == (1440, 1440))
-        #expect(generations[1].seed == generations[0].seed)
-        #expect(generations[1].prompt == generations[0].prompt)
-        // A larger canvas does not give the same picture, and the chat says so.
-        #expect(model.store.selected?.messages.last?.text.contains("drawn afresh") == true)
+        #expect(engine.operations(of: GenerateOperation.self).count == 1)
+        let upscale = try #require(engine.operations(of: UpscaleOperation.self).first)
+        #expect(upscale.model == catalog.upscaleModel.id)
+        #expect(upscale.image.hasSuffix(original.fileName))
+        #expect((upscale.width, upscale.height) == (2048, 2048))
 
-        // Above the best quality there is nothing.
-        await model.send("Even better")
-        #expect(engine.operations(of: GenerateOperation.self).count == 2)
+        // The enlarged image is a new version of the same picture.
+        let conversation = try #require(model.store.selected)
+        let enlarged = try #require(conversation.selectedVersion)
+        #expect(conversation.versions.map(\.id) == [original.id, enlarged.id])
+        #expect(enlarged.action == .finish)
+        #expect((enlarged.description, enlarged.prompt) == (original.description, original.prompt))
+        #expect(enlarged.inputFiles == [original.fileName])
+        #expect(enlarged.size == PixelSize(width: 2048, height: 2048))
+
+        let message = try #require(conversation.messages.last)
+        #expect(message.text == AssistantAction.finish.confirmation)
+        #expect(message.steps.last?.text == AssistantAction.finish.timelineText)
+    }
+
+    @Test func anUploadedPhotoIsEnlargedToo() async throws {
+        let engine = FakeEngine()
+        engine.results["chat"] = Fixture.toolCall("finish_image", [:])
+        let model = readyModel(engine: engine)
+        model.attach([Fixture.image(width: 640, height: 480, in: Fixture.folder())])
+
+        await model.send("Make it high quality")
+
+        let upload = try #require(model.store.selected?.attachments.first)
+        let upscale = try #require(engine.operations(of: UpscaleOperation.self).first)
+        #expect(upscale.image.hasSuffix(upload.fileName))
+        #expect((upscale.width, upscale.height) == (2368, 1792))
+        #expect(model.store.selected?.selectedVersion?.inputFiles == [upload.fileName])
+    }
+
+    @Test func anImageThatIsLargeAlreadyIsLeftAsItIs() async throws {
+        let engine = FakeEngine()
+        engine.results["chat"] = Fixture.toolCall("finish_image", [:])
+        let model = readyModel(engine: engine)
+        model.attach([Fixture.image(width: 2048, height: 2048, in: Fixture.folder())])
+
+        await model.send("Make it high quality")
+
+        #expect(engine.operations(of: UpscaleOperation.self).isEmpty)
+        #expect(model.store.selected?.versions.isEmpty == true)
         #expect(model.store.selected?.messages.last?.text == PipelineError.noHigherQuality.errorDescription)
     }
 

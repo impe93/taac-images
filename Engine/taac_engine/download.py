@@ -9,10 +9,15 @@ COMPLETION_MARKER = ".taac-complete"
 
 
 def download(request: dict, report, pool) -> dict:
-    """Downloads a repository, reporting the fraction of bytes on disk. Resumes a partial download."""
+    """Downloads a repository, reporting the fraction of bytes on disk. Resumes a partial download.
+
+    With `files`, only those files of the repository are downloaded.
+    """
     repo = request["repo"]
     path = pool.path(repo)
-    total = sum(file.size or 0 for file in HfApi().model_info(repo, files_metadata=True).siblings)
+    files = request.get("files")
+    siblings = HfApi().model_info(repo, files_metadata=True).siblings
+    total = sum(file.size or 0 for file in siblings if not files or file.rfilename in files)
 
     finished = threading.Event()
 
@@ -24,7 +29,7 @@ def download(request: dict, report, pool) -> dict:
     watcher = threading.Thread(target=watch, daemon=True)
     watcher.start()
     try:
-        snapshot_download(repo, local_dir=path)
+        snapshot_download(repo, local_dir=path, allow_patterns=files)
     finally:
         finished.set()
         watcher.join()

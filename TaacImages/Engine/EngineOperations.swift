@@ -9,6 +9,8 @@ protocol EngineOperation: Encodable {
 struct DownloadOperation: EngineOperation {
     static let name = "download"
     let repo: String
+    /// The only files of the repository to download. `nil` for all of them.
+    var files: [String]?
 }
 
 /// Loads the language model ahead of the first message.
@@ -74,6 +76,18 @@ struct EditOperation: EngineOperation, Equatable {
     private enum CodingKeys: String, CodingKey {
         case model, prompt, images, maskTarget = "mask_target", strength, verify, width, height, steps, seed, output
     }
+}
+
+/// Enlarges `image` to `width` by `height` and keeps what it shows.
+struct UpscaleOperation: EngineOperation, Equatable {
+    static let name = "upscale"
+    let model: String
+    /// Absolute path.
+    let image: String
+    let width: Int
+    let height: Int
+    let seed: Int
+    let output: String
 }
 
 /// What the engine reports while an operation runs.

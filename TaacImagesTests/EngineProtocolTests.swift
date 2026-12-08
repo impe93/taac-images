@@ -23,6 +23,30 @@ struct EngineProtocolTests {
         #expect(request["verify"] == .bool(false))
     }
 
+    @Test func anUpscaleSendsTheImageAndTheSizeToReach() throws {
+        let operation = UpscaleOperation(
+            model: "upscale-model", image: "/a.png", width: 2048, height: 2048, seed: 3, output: "/b.png"
+        )
+        let request = try JSONDecoder().decode(JSONValue.self, from: EngineProcess.line(for: operation, id: "1"))
+        #expect(request == [
+            "id": "1", "op": "upscale", "model": "upscale-model", "image": "/a.png",
+            "width": .number(2048), "height": .number(2048), "seed": .number(3), "output": "/b.png",
+        ])
+    }
+
+    @Test func aDownloadNamesItsFilesOnlyWhenTheModelIsPartOfARepository() throws {
+        let whole = try JSONDecoder().decode(
+            JSONValue.self, from: EngineProcess.line(for: DownloadOperation(repo: "a/model"), id: "1")
+        )
+        #expect(whole == ["id": "1", "op": "download", "repo": "a/model"])
+
+        let part = try JSONDecoder().decode(
+            JSONValue.self,
+            from: EngineProcess.line(for: DownloadOperation(repo: "a/model", files: ["weights.safetensors"]), id: "1")
+        )
+        #expect(part["files"] == ["weights.safetensors"])
+    }
+
     @Test func aSubtleEditSendsItsStrength() throws {
         let operation = EditOperation(
             model: "edit-model", prompt: "Add snow.", images: ["/a.png"], maskTarget: nil, strength: 0.65,

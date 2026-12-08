@@ -38,15 +38,6 @@ enum RenderQuality: String, CaseIterable, Codable {
 
     /// How much longer each side is than at standard quality.
     var scale: Double { self == .best ? 1.4 : 1 }
-
-    /// The quality one step up. `nil` at the top.
-    var next: RenderQuality? {
-        switch self {
-        case .draft: .standard
-        case .standard: .best
-        case .best: nil
-        }
-    }
 }
 
 /// How far an edit moves the image from what it was. The assistant picks it from the user's words.
@@ -67,6 +58,9 @@ struct PixelSize: Equatable, Codable {
     var fittedToModel: PixelSize {
         scaled(by: (Double(1024 * 1024) / Double(width * height)).squareRoot())
     }
+
+    /// The same shape at about four megapixels: the size an image is enlarged to.
+    var enlarged: PixelSize { fittedToModel.scaled(by: 2) }
 
     /// The same shape with each side `factor` times as long, in multiples of 32.
     func scaled(by factor: Double) -> PixelSize {
@@ -100,7 +94,7 @@ enum AssistantAction: Equatable {
     case compose(instruction: String, images: [Int], aspectRatio: AspectRatio?)
     /// A batch of takes on the current image: same prompt and shape, different seeds.
     case moreLikeThis(count: Int)
-    /// The image on the canvas drawn again one quality up, with its own prompt and seed.
+    /// The image on the canvas at a higher quality: a draft drawn again in full, any other image enlarged.
     case finish
 
     /// How many takes a batch of variants draws, and the most images one request can ask for.
@@ -117,7 +111,7 @@ extension AssistantAction {
         case .generate(_, _, _, .draft, _):
             "Here is a quick draft. Tell me when you like it and I will finish it."
         case .generate: "Here is your image."
-        case .finish: "Here is the finished image."
+        case .finish: "Here it is in high quality: the same image, enlarged."
         case .edit: "Done, the image is updated."
         case .swapFace: "Done, the face is swapped."
         case .compose: "Here is the combined image."
@@ -128,13 +122,11 @@ extension AssistantAction {
 }
 
 extension AssistantAction {
-    /// The action that draws this one's image again one quality up. `nil` when this action did
-    /// not draw an image from a prompt, or drew it at the best quality already.
-    var refined: AssistantAction? {
-        guard case .generate(let prompt, let style, let ratio, let quality, _) = self, let better = quality.next else {
-            return nil
-        }
-        return .generate(prompt: prompt, style: style, aspectRatio: ratio, quality: better)
+    /// The action that draws this one's draft again in full: the same prompt at standard quality.
+    /// `nil` when this action did not draw a draft.
+    var finished: AssistantAction? {
+        guard case .generate(let prompt, let style, let ratio, .draft, _) = self else { return nil }
+        return .generate(prompt: prompt, style: style, aspectRatio: ratio)
     }
 
     /// One image like this action's, from another prompt: how each take on a request is drawn and stored.
@@ -199,7 +191,7 @@ enum AssistantTools {
             ),
             function(
                 name: "finish_image",
-                description: "Draw the image on the canvas again at a higher quality: same prompt, same seed.",
+                description: "Bring the image or the uploaded photo that the canvas shows to a higher quality: a draft is drawn again in full, any other image is enlarged and stays the same picture.",
                 properties: [:],
                 required: []
             ),

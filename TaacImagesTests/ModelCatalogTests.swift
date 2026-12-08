@@ -28,7 +28,13 @@ struct ModelCatalogTests {
         #expect(catalog.generationModel(for: .photorealistic).descriptor.license.restriction == nil)
     }
 
-    @Test func imageModelsCoverGenerationAndEditing() {
-        #expect(catalog.imageModels == catalog.generationModels.map(\.descriptor) + [catalog.editModel.descriptor])
+    @Test func imageModelsCoverGenerationEditingAndEnlarging() {
+        #expect(catalog.imageModels
+            == catalog.generationModels.map(\.descriptor) + [catalog.editModel.descriptor, catalog.upscaleModel])
+    }
+
+    @Test func theUpscaleModelIsTwoFilesOfALargerRepository() {
+        #expect(catalog.upscaleModel.files == ["seedvr2_ema_3b_fp16.safetensors", "ema_vae_fp16.safetensors"])
+        #expect(catalog.editModel.descriptor.files == nil)
     }
 }

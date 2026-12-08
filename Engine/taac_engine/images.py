@@ -1,4 +1,4 @@
-"""The image models: text-to-image and instruction-based editing, through mflux."""
+"""The image models: text-to-image, instruction-based editing and enlarging, through mflux."""
 
 from pathlib import Path
 
@@ -6,6 +6,7 @@ import numpy as np
 from mflux.models.anima.variants.txt2img.anima import Anima
 from mflux.models.common.config import ModelConfig
 from mflux.models.qwen21.variants.edit.qwen_image_21_edit import QwenImage21Edit
+from mflux.models.seedvr2.variants.upscale.seedvr2 import SeedVR2
 from mflux.models.z_image import ZImage
 from mflux.utils.exif_orientation import open_oriented
 from PIL import Image, ImageFilter
@@ -48,10 +49,16 @@ CHANGED = 20
 NOISE = 8
 
 
-def _load(request: dict, report, pool, loader):
+def _warm(request: dict, report, pool, loader):
+    """The model of the request, loaded on first use."""
     if not pool.is_loaded(request["model"]):
         report.progress("loading")
-    model = pool.get(request["model"], lambda path: _with_progress(loader(path)))
+    return pool.get(request["model"], loader)
+
+
+def _load(request: dict, report, pool, loader):
+    """The model of the request, set to report each of its denoising steps."""
+    model = _warm(request, report, pool, lambda path: _with_progress(loader(path)))
     model.progress.report = report
     report.progress("rendering", 0)
     return model
@@ -152,3 +159,18 @@ def edit(request: dict, report, pool) -> dict:
         passed = "retried" if image.verification["retries"] else "passed"
         result["check"] = passed if image.verification["verified"] else "failed"
     return result
+
+
+def upscale(request: dict, report, pool) -> dict:
+    """Enlarges `image` to `width` by `height`: the same picture, with the fine detail its new size calls for.
+
+    The model is told the length of the shorter side and keeps the proportions of the image, which can
+    leave the longer side a few pixels off: the result is fitted to the size asked for.
+    """
+    # Its weights are published in 16 bits: held in 8 they take a third less memory and draw the same picture.
+    model = _warm(request, report, pool, lambda path: SeedVR2(model_path=str(path), quantize=8))
+    # A single denoising step between two long passes of the autoencoder: there is no fraction worth showing.
+    report.progress("rendering")
+    size = (request["width"], request["height"])
+    image = model.generate_image(seed=request["seed"], image_path=request["image"], resolution=min(size))
+    return _save(image.image.convert("RGB").resize(size, Image.Resampling.LANCZOS), request["output"])

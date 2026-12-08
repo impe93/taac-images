@@ -89,15 +89,25 @@ struct AssistantActionTests {
         #expect(action("finish_image", [:]) == .finish)
     }
 
-    @Test func aGeneratedImageIsRefinedOneQualityUp() {
+    @Test func onlyADraftIsFinishedByDrawingItAgain() {
         let draft = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide, quality: .draft, count: 3)
         let standard = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide)
-        let best = AssistantAction.generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide, quality: .best)
         // One image: the other takes of a batch are not drawn again.
-        #expect(draft.refined == standard)
-        #expect(standard.refined == best)
-        #expect(best.refined == nil)
-        #expect(AssistantAction.edit(instruction: "Make it night.", target: nil, image: 0).refined == nil)
+        #expect(draft.finished == standard)
+        #expect(standard.finished == nil)
+        #expect(AssistantAction.edit(instruction: "Make it night.", target: nil, image: 0).finished == nil)
+    }
+
+    @Test(arguments: [
+        (PixelSize(width: 1024, height: 1024), PixelSize(width: 2048, height: 2048)),
+        (PixelSize(width: 1248, height: 832), PixelSize(width: 2496, height: 1664)),
+        // Whatever its size, an image is enlarged to about four megapixels.
+        (PixelSize(width: 1440, height: 1440), PixelSize(width: 2048, height: 2048)),
+        (PixelSize(width: 512, height: 512), PixelSize(width: 2048, height: 2048)),
+        (PixelSize(width: 2496, height: 1664), PixelSize(width: 2496, height: 1664)),
+    ])
+    func anImageIsEnlargedToFourMegapixelsInItsOwnShape(size: PixelSize, enlarged: PixelSize) {
+        #expect(size.enlarged == enlarged)
     }
 
     @Test func aStoredActionLeavesOutWhatTheLanguageModelLeavesOut() {
@@ -124,7 +134,7 @@ struct AssistantActionTests {
         #expect(one.confirmation == "Here is your image.")
         #expect(draft.confirmation.contains("quick draft"))
         #expect(three.confirmation.contains("3 different takes"))
-        #expect(AssistantAction.finish.confirmation == "Here is the finished image.")
+        #expect(AssistantAction.finish.confirmation == "Here it is in high quality: the same image, enlarged.")
     }
 
     @Test func aStoredBatchKeepsItsCount() {

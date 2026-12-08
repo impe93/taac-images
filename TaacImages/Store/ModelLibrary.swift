@@ -34,7 +34,7 @@ final class ModelLibrary {
         guard !isInstalled(model), downloads[model.id] == nil else { return }
         downloads[model.id] = 0
         defer { downloads[model.id] = nil }
-        _ = try await engine.run(DownloadOperation(repo: model.id)) { [weak self] progress in
+        _ = try await engine.run(DownloadOperation(repo: model.id, files: model.files)) { [weak self] progress in
             self?.downloads[model.id] = progress.fraction ?? 0
         }
         installed.insert(model.id)

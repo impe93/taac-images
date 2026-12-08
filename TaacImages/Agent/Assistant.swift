@@ -69,10 +69,12 @@ struct Assistant {
 
     /// Which images exist, in the numbering the tools use.
     static func state(of conversation: Conversation) -> String {
+        // Until something is generated the canvas shows the photo uploaded last: told so, the language
+        // model treats that photo as the image the user is talking about instead of asking for one.
         let canvas = conversation.selectedVersion.map {
             "image 0, on the canvas\($0.isDraft ? ", a quick draft" : ""): \($0.description)"
         }
-            ?? "the canvas is empty (there is no image 0)"
+            ?? "the canvas \(conversation.attachments.isEmpty ? "is empty" : "shows the photo uploaded last") (there is no image 0)"
         let newUploads = Set(conversation.messages.last?.attachments.map(\.id) ?? [])
         let uploads = conversation.attachments.enumerated().map { index, upload in
             "image \(index + 1)" + (newUploads.contains(upload.id) ? " (uploaded with this message)" : "")
@@ -135,9 +137,11 @@ struct Assistant {
             the canvas ("show me more", "another version", "not quite, try again"). Call it with no arguments \
             and no text; it draws a batch of alternatives of the current image. Only when there is an image \
             on the canvas.
-            - finish_image: the image on the canvas is a quick draft and the user likes it, or asks for the \
-            final, finished or full-quality version of it. Call it with no arguments and no text; it draws \
-            the same image again one quality up. Only when there is an image on the canvas.\(traits)
+            - finish_image: the user wants the picture they already have, as it is, in a better quality: a \
+            quick draft they like, finished; or the image on the canvas or an uploaded photo enlarged, \
+            upscaled, sharper, at a higher resolution or in a higher quality. Call it with no arguments and \
+            no text; a draft is drawn again in full, any other image comes back as the same picture, \
+            larger. When the canvas shows an uploaded photo, it works on that photo.\(traits)
 
             ## Prompts for generate_image
             Choose the `style` the user is after; each style is rendered by a different model and needs its \
