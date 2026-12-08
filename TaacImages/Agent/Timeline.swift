@@ -115,6 +115,9 @@ extension AssistantAction {
         case .compose(let instruction, let images, let ratio):
             let shape = ratio.map { ", \($0.shapeName) shape" } ?? ""
             return "Combining \(Self.imageList(images))\(shape) — \(instruction)"
+        case .moreLikeThis(let count):
+            // Only for completeness: the batch flow shows one step per take, never this one.
+            return "Drawing \(count) more takes of the image"
         }
     }
 

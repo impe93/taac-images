@@ -88,6 +88,45 @@ struct ConversationStoreTests {
         #expect(version.inputFiles == ["upload.png"])
     }
 
+    @Test func batchesAndActionsSurviveARestart() throws {
+        let root = Fixture.folder()
+        let store = ConversationStore(root: root)
+        let id = store.create().id
+        let versionID = UUID()
+        let firstVariantID = UUID()
+        store.update(id) {
+            $0.versions.append(ImageVersion(
+                id: versionID,
+                fileName: "image.png",
+                description: "A fox",
+                prompt: "A manga fox",
+                action: .generate(prompt: "A manga fox", style: .illustration, aspectRatio: .square)
+            ))
+            $0.messages.append(ChatMessage(
+                role: .assistant,
+                text: "Here are four more takes.",
+                variantBatch: VariantBatch(
+                    parentVersionID: versionID,
+                    chosenID: firstVariantID,
+                    items: [
+                        VariantBatch.Variant(id: firstVariantID, fileName: "variant-1.png", seed: 111),
+                        VariantBatch.Variant(fileName: "variant-2.png", seed: 222),
+                    ]
+                )
+            ))
+        }
+
+        let reopened = ConversationStore(root: root)
+        let conversation = try #require(reopened.conversations.first)
+        let version = try #require(conversation.versions.first)
+        #expect(version.action == .generate(prompt: "A manga fox", style: .illustration, aspectRatio: .square))
+        let batch = try #require(conversation.messages.first?.variantBatch)
+        #expect(batch.parentVersionID == versionID)
+        #expect(batch.chosenID == firstVariantID)
+        #expect(batch.items.map(\.fileName) == ["variant-1.png", "variant-2.png"])
+        #expect(batch.items.map(\.seed) == [111, 222])
+    }
+
     @Test func conversationsStoredBeforeTitlesAndSeedsStillLoad() throws {
         let root = Fixture.folder()
         let id = UUID()
@@ -109,10 +148,12 @@ struct ConversationStoreTests {
         #expect(conversation.shortDescription == nil)
         #expect(conversation.fixedSeed == nil)
         #expect(conversation.seedLocked == false)
+        #expect(conversation.messages.first?.variantBatch == nil)
         let version = try #require(conversation.versions.first)
         #expect(version.prompt == "")
         #expect(version.seed == nil)
         #expect(version.size == nil)
         #expect(version.inputFiles.isEmpty)
+        #expect(version.action == nil)
     }
 }

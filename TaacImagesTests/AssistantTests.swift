@@ -26,7 +26,7 @@ struct AssistantTests {
         #expect(decision == .act(.generate(prompt: "A red fox in the snow", style: .photorealistic, aspectRatio: .landscape)))
         let request = try #require(engine.operations(of: ChatOperation.self).first)
         #expect(request.model == languageModel.id)
-        #expect(request.tools.count == 4)
+        #expect(request.tools.count == AssistantTools.definitions(styles: ImageStyle.allCases).count)
     }
 
     @Test func plainTextIsAReply() async throws {
@@ -119,7 +119,8 @@ struct AssistantTests {
         let sighted = Assistant.systemPrompt(catalog: catalog, showsPhotos: true)
         #expect(!blind.contains("You can see them"))
         #expect(sighted.contains("numbered in upload order. You can see them"))
-        #expect(sighted.contains("placed into a scene.\n- A photo can also be only a reference"))
+        #expect(sighted.contains("placed into a scene."))
+        #expect(sighted.contains("on the canvas.\n- A photo can also be only a reference"))
         #expect(sighted.count > blind.count)
     }
 }

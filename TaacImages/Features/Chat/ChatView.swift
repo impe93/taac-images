@@ -10,7 +10,11 @@ struct ChatView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.Spacing.xLarge) {
                         ForEach(conversation.messages) { message in
-                            MessageView(message: message, folder: model.store.folder(for: conversation.id))
+                            MessageView(
+                                message: message,
+                                folder: model.store.folder(for: conversation.id),
+                                conversationID: conversation.id
+                            )
                         }
                         if model.workingOn == conversation.id, !model.timeline.steps.isEmpty {
                             StepsView(steps: model.timeline.steps)
@@ -41,6 +45,7 @@ struct ChatView: View {
 private struct MessageView: View {
     let message: ChatMessage
     let folder: URL
+    let conversationID: UUID
 
     var body: some View {
         switch message.role {
@@ -68,11 +73,49 @@ private struct MessageView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.small) {
                 Text(message.text)
                     .textSelection(.enabled)
+                if let batch = message.variantBatch {
+                    VariantGrid(batch: batch, conversationID: conversationID)
+                }
                 if !message.steps.isEmpty {
                     TurnSummary(steps: message.steps)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// A batch of alternative takes under an assistant message: tap one to put it on the canvas, where
+/// it becomes a version like any other. The ring marks the one picked; the rest stay in the batch.
+private struct VariantGrid: View {
+    @Environment(AppModel.self) private var model
+    let batch: VariantBatch
+    let conversationID: UUID
+
+    private let columns = [
+        GridItem(.fixed(Theme.Size.thumbnail.width), spacing: Theme.Spacing.small),
+        GridItem(.fixed(Theme.Size.thumbnail.width), spacing: Theme.Spacing.small),
+    ]
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: Theme.Spacing.small) {
+            ForEach(batch.items) { variant in
+                Button {
+                    model.choose(variant, in: conversationID)
+                } label: {
+                    Thumbnail(
+                        url: model.store.folder(for: conversationID).appending(path: variant.fileName),
+                        size: Theme.Size.thumbnail,
+                        cornerRadius: Theme.Radius.thumbnail
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Theme.Radius.thumbnail)
+                            .strokeBorder(Theme.Palette.text, lineWidth: 2)
+                            .opacity(variant.id == batch.chosenID ? 1 : 0)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 }

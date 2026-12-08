@@ -16,6 +16,15 @@ struct PipelinePlannerTests {
             .plan(action, for: conversation, folder: folder, output: output, seed: 7)
     }
 
+    /// A replay of a version's own action, with a distinct seed to tell the two apart.
+    private func variantPlan(
+        _ version: ImageVersion,
+        imageSize: PixelSize? = PixelSize(width: 896, height: 1152)
+    ) throws -> PipelinePlan {
+        try PipelinePlanner(catalog: catalog, imageSize: { _ in imageSize })
+            .variantPlan(of: version, folder: folder, output: output, seed: 9)
+    }
+
     private func edit(_ plan: PipelinePlan) throws -> EditOperation {
         guard case .edit(let operation) = plan.step else {
             throw PipelineError.noImageToEdit
@@ -162,5 +171,112 @@ struct PipelinePlannerTests {
         #expect(plan.prompt == "The person from image 2 in the pose of image 0.")
         #expect(plan.inputFiles == ["upload-2.png", "canvas.png"])
         #expect(plan.size == PixelSize(width: 1344, height: 768))
+    }
+
+    @Test func aGeneratedVersionReplaysWithTheSamePromptAndShape() throws {
+        // The version's own size wins over the action's ratio, so takes keep the shape they had.
+        let version = ImageVersion(
+            fileName: "image.png", description: "A fox", prompt: "A fox", seed: 3,
+            size: PixelSize(width: 896, height: 1152), inputFiles: [],
+            action: .generate(prompt: "A fox", style: .photorealistic, aspectRatio: .wide)
+        )
+        let plan = try variantPlan(version)
+        #expect(plan.step == .generate(GenerateOperation(
+            model: "mflux-community/z-image-turbo-mflux-q8",
+            family: "z-image-turbo",
+            prompt: "A fox",
+            width: 896,
+            height: 1152,
+            steps: 9,
+            seed: 9,
+            output: "/conversation/next.png"
+        )))
+        #expect(plan.description == "A fox")
+        #expect(plan.prompt == "A fox")
+        #expect(plan.inputFiles.isEmpty)
+        #expect(plan.size == PixelSize(width: 896, height: 1152))
+    }
+
+    @Test func anEditedVersionReplaysFromItsOwnInputs() throws {
+        // The action still says image 2 — the chat number it was asked with — but the source comes
+        // from the version's input files, so replay works however far the image has travelled.
+        let version = ImageVersion(
+            fileName: "image.png",
+            description: "A woman in a cafe. Then edited: Make the sweater red.",
+            prompt: "Make the sweater red.", seed: 3,
+            size: PixelSize(width: 896, height: 1152), inputFiles: ["upload-2.png"],
+            action: .edit(instruction: "Make the sweater red.", target: "the sweater", image: 2)
+        )
+        let plan = try variantPlan(version)
+        let operation = try edit(plan)
+        #expect(operation.model == catalog.editModel.descriptor.id)
+        #expect(operation.images == ["/conversation/upload-2.png"])
+        #expect(operation.maskTarget == "the sweater")
+        // A single input is not numbered: the wording the edit model saw the first time comes back.
+        #expect(operation.prompt == "Make the sweater red. Keep everything else in the image exactly the same.")
+        #expect(plan.description == version.description)
+        #expect(plan.prompt == "Make the sweater red.")
+        #expect(plan.inputFiles == ["upload-2.png"])
+    }
+
+    @Test func aFaceSwappedVersionReplaysBothOfItsInputs() throws {
+        let version = ImageVersion(
+            fileName: "image.png",
+            description: "A woman in a cafe. The face was replaced with the face from an uploaded photo.",
+            prompt: "The face from image 1 on the person in image 0.", seed: 3,
+            size: nil, inputFiles: ["canvas.png", "upload-1.png"],
+            action: .swapFace(targetImage: 0, faceImage: 1)
+        )
+        let plan = try variantPlan(version)
+        let operation = try edit(plan)
+        #expect(operation.images == ["/conversation/canvas.png", "/conversation/upload-1.png"])
+        #expect(operation.maskTarget == "the person's face")
+        #expect(operation.prompt.contains("those of the person in image 2"))
+        // Without a kept size, the replay follows the shape of its first input.
+        #expect(plan.size == PixelSize(width: 896, height: 1152))
+    }
+
+    @Test func aComposedVersionReplaysItsInputsInOrder() throws {
+        let version = ImageVersion(
+            fileName: "image.png",
+            description: "A composition of 2 images: The person from image 2 in the pose of image 0.",
+            prompt: "The person from image 2 in the pose of image 0.", seed: 3,
+            size: PixelSize(width: 1344, height: 768), inputFiles: ["upload-2.png", "canvas.png"],
+            action: .compose(instruction: "The person from image 2 in the pose of image 0.", images: [2, 0], aspectRatio: .wide)
+        )
+        let plan = try variantPlan(version)
+        let operation = try edit(plan)
+        #expect(operation.images == ["/conversation/upload-2.png", "/conversation/canvas.png"])
+        #expect(operation.prompt == "The person from image 1 in the pose of image 2.")
+        #expect(operation.maskTarget == nil)
+        #expect(plan.size == PixelSize(width: 1344, height: 768))
+    }
+
+    @Test func aVersionWithoutAnActionHasNoTakesToDraw() {
+        let version = ImageVersion(fileName: "upload.png", description: "A photo uploaded by the user")
+        #expect(throws: PipelineError.noRepeatableAction) {
+            try variantPlan(version)
+        }
+    }
+
+    @Test func aReplayWithoutItsInputFilesCannotRun() {
+        let version = ImageVersion(
+            fileName: "image.png", description: "An edit", inputFiles: [],
+            action: .edit(instruction: "Make it night.", target: nil, image: 0)
+        )
+        #expect(throws: PipelineError.noRepeatableAction) {
+            try variantPlan(version)
+        }
+    }
+
+    @Test func aBatchActionNeverPlansOnItsOwn() {
+        // Batches replan the parent's action, never their own — on either side of the planner.
+        #expect(throws: PipelineError.noRepeatableAction) {
+            try plan(.moreLikeThis(count: AssistantAction.batchCount), for: conversation())
+        }
+        let version = ImageVersion(fileName: "image.png", description: "A take", action: .moreLikeThis(count: 4))
+        #expect(throws: PipelineError.noRepeatableAction) {
+            try variantPlan(version)
+        }
     }
 }

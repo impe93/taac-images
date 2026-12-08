@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import TaacImages
 
@@ -53,11 +54,62 @@ struct AssistantActionTests {
         #expect(action("upscale_image", ["image": .number(0)]) == nil)
     }
 
+    @Test func theBatchToolTakesNoArguments() {
+        #expect(action("more_like_this", [:]) == .moreLikeThis(count: AssistantAction.batchCount))
+    }
+
+    @Test func aStoredBatchKeepsItsCount() {
+        #expect(action("more_like_this", ["count": .number(6)]) == .moreLikeThis(count: 6))
+    }
+
+    @Test func everyActionSurvivesAJsonRoundTrip() throws {
+        let actions: [AssistantAction] = [
+            .generate(prompt: "A red fox", style: .illustration, aspectRatio: .wide),
+            .edit(instruction: "Make it red.", target: "the sweater", image: 1),
+            .edit(instruction: "Make it night.", target: nil, image: 0),
+            .swapFace(targetImage: 0, faceImage: 1),
+            .compose(instruction: "The person from image 2 in the pose of image 0.", images: [2, 0], aspectRatio: .wide),
+            .compose(instruction: "No shape asked for.", images: [1], aspectRatio: nil),
+            .moreLikeThis(count: AssistantAction.batchCount),
+            .moreLikeThis(count: 6),
+        ]
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        for action in actions {
+            #expect(try decoder.decode(AssistantAction.self, from: encoder.encode(action)) == action)
+        }
+    }
+
+    @Test func aStoredActionKeepsTheShapeOfItsToolCall() throws {
+        let data = try JSONEncoder().encode(AssistantAction.edit(instruction: "Make it night.", target: nil, image: 2))
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["name"] as? String == "edit_image")
+        let arguments = try #require(object["arguments"] as? [String: Any])
+        #expect(arguments["instruction"] as? String == "Make it night.")
+        #expect(arguments["image"] as? Int == 2)
+        // No target: the whole image is edited, so the argument is left out.
+        #expect(arguments["target"] == nil)
+    }
+
+    @Test func storedUnknownToolsDoNotDecode() {
+        let json = #"{"name": "upscale_image", "arguments": {}}"#.data(using: .utf8)!
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(AssistantAction.self, from: json)
+        }
+    }
+
+    @Test func aBatchStoredWithoutItsArgumentsReadsAsTheDefaultSize() throws {
+        let json = #"{"name": "more_like_this"}"#.data(using: .utf8)!
+        #expect(try JSONDecoder().decode(AssistantAction.self, from: json) == .moreLikeThis(count: AssistantAction.batchCount))
+    }
+
     @Test func everyStyleIsOfferedToTheLanguageModel() {
         let tools = AssistantTools.definitions(styles: ImageStyle.allCases)
         let styles = tools[0]["function"]?["parameters"]?["properties"]?["style"]?["enum"]?.array
         #expect(styles == ["photorealistic", "illustration"])
-        #expect(tools.compactMap { $0["function"]?["name"]?.string } == ["generate_image", "edit_image", "swap_face", "compose_images"])
+        #expect(tools.compactMap { $0["function"]?["name"]?.string } == [
+            "generate_image", "edit_image", "swap_face", "compose_images", "more_like_this",
+        ])
     }
 
     @Test func editSizeKeepsTheShapeAtOneMegapixel() {

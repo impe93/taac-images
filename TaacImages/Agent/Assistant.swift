@@ -128,7 +128,11 @@ struct Assistant {
             mood, colours, background).
             - swap_face: put the face from an uploaded photo onto the person in another image.
             - compose_images: build one image from several: a pose from one, an outfit from another, a person \
-            placed into a scene.\(traits)
+            placed into a scene.
+            - more_like_this: the user asks for more options, another take, or a variation of the image on \
+            the canvas ("show me more", "another version", "not quite, try again"). Call it with no arguments \
+            and no text; it draws a batch of alternatives of the current image. Only when there is an image \
+            on the canvas.\(traits)
 
             ## Prompts for generate_image
             Choose the `style` the user is after; each style is rendered by a different model and needs its \

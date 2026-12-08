@@ -27,11 +27,13 @@ struct PipelinePlan: Equatable {
 enum PipelineError: LocalizedError, Equatable {
     case noImageToEdit
     case unknownImage(Int)
+    case noRepeatableAction
 
     var errorDescription: String? {
         switch self {
         case .noImageToEdit: "There is no image to work on yet."
         case .unknownImage(let number): "Image \(number) does not exist in this conversation."
+        case .noRepeatableAction: "This image was not made by the app, so it has no action to repeat."
         }
     }
 }
@@ -74,24 +76,6 @@ struct PipelinePlanner {
             return Source(fileName: upload.fileName, url: folder.appending(path: upload.fileName), description: "A photo uploaded by the user")
         }
 
-        func edit(prompt: String, sources: [Source], maskTarget: String?, size: PixelSize) -> PipelineStep {
-            .edit(EditOperation(
-                model: catalog.editModel.descriptor.id,
-                prompt: prompt,
-                images: sources.map(\.url.path),
-                maskTarget: maskTarget,
-                width: size.width,
-                height: size.height,
-                steps: catalog.editModel.steps,
-                seed: seed,
-                output: output.path
-            ))
-        }
-
-        func outputSize(matching source: Source) -> PixelSize {
-            (imageSize(source.url) ?? AspectRatio.square.size).fittedToModel
-        }
-
         switch action {
         case .generate(let prompt, let style, let aspectRatio):
             let model = catalog.generationModel(for: style)
@@ -119,7 +103,9 @@ struct PipelinePlanner {
                     prompt: "\(Self.renumbered(instruction, images: [image])) Keep everything else in the image exactly the same.",
                     sources: [base],
                     maskTarget: target,
-                    size: outputSize(matching: base)
+                    size: outputSize(matching: base),
+                    seed: seed,
+                    output: output
                 ),
                 description: "\(base.description). Then edited: \(instruction)",
                 prompt: instruction,
@@ -131,16 +117,12 @@ struct PipelinePlanner {
             let face = try source(faceImage)
             return PipelinePlan(
                 step: edit(
-                    prompt: """
-                        Replace only the facial features of the person in image 1 with those of the person in \
-                        image 2: the eyes, eyebrows, nose, mouth, face shape and skin tone come from image 2. \
-                        Keep the head angle, gaze direction, hairstyle and hair colour, expression, lighting, \
-                        clothing and background of image 1 unchanged. Photorealistic skin texture, seamless \
-                        and natural blend.
-                        """,
+                    prompt: Self.faceSwapPrompt,
                     sources: [base, face],
                     maskTarget: "the person's face",
-                    size: outputSize(matching: base)
+                    size: outputSize(matching: base),
+                    seed: seed,
+                    output: output
                 ),
                 description: "\(base.description). The face was replaced with the face from an uploaded photo.",
                 prompt: "The face from image \(faceImage) on the person in image \(targetImage).",
@@ -155,12 +137,139 @@ struct PipelinePlanner {
                     prompt: prompt,
                     sources: sources,
                     maskTarget: nil,
-                    size: aspectRatio?.size ?? outputSize(matching: sources[0])
+                    size: aspectRatio?.size ?? outputSize(matching: sources[0]),
+                    seed: seed,
+                    output: output
                 ),
                 description: "A composition of \(sources.count) images: \(instruction)",
                 prompt: instruction,
                 inputFiles: sources.map(\.fileName)
             )
+
+        case .moreLikeThis:
+            // Batches never plan on their own: drawVariants replays the parent's action instead.
+            throw PipelineError.noRepeatableAction
+        }
+    }
+
+    /// The model run every edit-style action shares: the edit model over the source images.
+    private func edit(prompt: String, sources: [Source], maskTarget: String?, size: PixelSize, seed: Int, output: URL) -> PipelineStep {
+        .edit(EditOperation(
+            model: catalog.editModel.descriptor.id,
+            prompt: prompt,
+            images: sources.map(\.url.path),
+            maskTarget: maskTarget,
+            width: size.width,
+            height: size.height,
+            steps: catalog.editModel.steps,
+            seed: seed,
+            output: output.path
+        ))
+    }
+
+    private func outputSize(matching source: Source) -> PixelSize {
+        (imageSize(source.url) ?? AspectRatio.square.size).fittedToModel
+    }
+
+    /// The fixed wording the swap-face action always renders with.
+    private static let faceSwapPrompt = """
+        Replace only the facial features of the person in image 1 with those of the person in \
+        image 2: the eyes, eyebrows, nose, mouth, face shape and skin tone come from image 2. \
+        Keep the head angle, gaze direction, hairstyle and hair colour, expression, lighting, \
+        clothing and background of image 1 unchanged. Photorealistic skin texture, seamless \
+        and natural blend.
+        """
+
+    /// Another take of a version: the same action replayed with a new seed.
+    ///
+    /// The sources come from the version's own input files rather than chat numbers, so replay works
+    /// however far the image has travelled; the prompt is rebuilt from the action's own numbers, so
+    /// the edit model sees exactly the wording it saw the first time.
+    func variantPlan(
+        of version: ImageVersion,
+        folder: URL,
+        output: URL,
+        seed: Int
+    ) throws -> PipelinePlan {
+        guard let action = version.action else { throw PipelineError.noRepeatableAction }
+
+        func source(at index: Int) throws -> Source {
+            guard version.inputFiles.indices.contains(index) else { throw PipelineError.noRepeatableAction }
+            let fileName = version.inputFiles[index]
+            return Source(fileName: fileName, url: folder.appending(path: fileName), description: "")
+        }
+
+        switch action {
+        case .generate(let prompt, let style, let aspectRatio):
+            let model = catalog.generationModel(for: style)
+            let size = version.size ?? aspectRatio.size
+            return PipelinePlan(
+                step: .generate(GenerateOperation(
+                    model: model.descriptor.id,
+                    family: model.family,
+                    prompt: model.prefixed(prompt),
+                    width: size.width,
+                    height: size.height,
+                    steps: model.steps,
+                    seed: seed,
+                    output: output.path
+                )),
+                description: version.description,
+                prompt: version.prompt,
+                inputFiles: version.inputFiles
+            )
+
+        case .edit(let instruction, let target, let image):
+            let base = try source(at: 0)
+            return PipelinePlan(
+                step: edit(
+                    prompt: "\(Self.renumbered(instruction, images: [image])) Keep everything else in the image exactly the same.",
+                    sources: [base],
+                    maskTarget: target,
+                    size: version.size ?? outputSize(matching: base),
+                    seed: seed,
+                    output: output
+                ),
+                description: version.description,
+                prompt: version.prompt,
+                inputFiles: version.inputFiles
+            )
+
+        case .swapFace:
+            let sources = [try source(at: 0), try source(at: 1)]
+            return PipelinePlan(
+                step: edit(
+                    prompt: Self.faceSwapPrompt,
+                    sources: sources,
+                    maskTarget: "the person's face",
+                    size: version.size ?? outputSize(matching: sources[0]),
+                    seed: seed,
+                    output: output
+                ),
+                description: version.description,
+                prompt: version.prompt,
+                inputFiles: version.inputFiles
+            )
+
+        case .compose(let instruction, let images, _):
+            let sources = try images.indices.map { try source(at: $0) }
+            return PipelinePlan(
+                step: edit(
+                    prompt: Self.renumbered(instruction, images: images),
+                    sources: sources,
+                    maskTarget: nil,
+                    size: version.size ?? outputSize(matching: sources[0]),
+                    seed: seed,
+                    output: output
+                ),
+                description: version.description,
+                prompt: version.prompt,
+                inputFiles: version.inputFiles
+            )
+
+        case .moreLikeThis:
+            // Never stored on a version: choose() copies the parent's own action, never a batch's.
+            throw PipelineError.noRepeatableAction
         }
     }
 

@@ -49,7 +49,22 @@ private struct VersionStrip: View {
 
     var body: some View {
         VStack(spacing: Theme.Spacing.medium) {
-            Text("Image versions")
+            HStack {
+                Text("Image versions")
+                Spacer()
+                // Only for images the app made: an uploaded photo has no action to take again.
+                if conversation.selectedVersion?.action != nil {
+                    Button {
+                        Task { await model.explore() }
+                    } label: {
+                        Label("More like this", systemImage: "sparkles")
+                    }
+                    .buttonStyle(.plain)
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.Palette.secondaryText)
+                    .disabled(model.isBusy)
+                }
+            }
             // Centred while they fit; past that, a strip that scrolls and opens on the latest.
             ViewThatFits(in: .horizontal) {
                 thumbnails

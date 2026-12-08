@@ -51,6 +51,11 @@ enum AssistantAction: Equatable {
     case edit(instruction: String, target: String?, image: Int)
     case swapFace(targetImage: Int, faceImage: Int)
     case compose(instruction: String, images: [Int], aspectRatio: AspectRatio?)
+    /// A batch of takes on the current image: same prompt and shape, different seeds.
+    case moreLikeThis(count: Int)
+
+    /// How many takes a batch of variants draws.
+    static let batchCount = 4
 }
 
 extension AssistantAction {
@@ -62,6 +67,8 @@ extension AssistantAction {
         case .edit: "Done, the image is updated."
         case .swapFace: "Done, the face is swapped."
         case .compose: "Here is the combined image."
+        case .moreLikeThis(let count):
+            "Here are \(count) more takes of the image. Tap the one you like to put it on the canvas."
         }
     }
 }
@@ -110,6 +117,12 @@ enum AssistantTools {
                 ],
                 required: ["instruction", "images", "aspect_ratio"]
             ),
+            function(
+                name: "more_like_this",
+                description: "Draw a batch of alternative takes of the image on the canvas: same prompt and shape, different seeds.",
+                properties: [:],
+                required: []
+            ),
         ]
     }
 
@@ -132,11 +145,16 @@ enum AssistantTools {
 extension AssistantAction {
     /// Decodes a tool call. `nil` when the tool is unknown or a required argument is missing.
     init?(toolCall: EngineResult.ToolCall) {
-        let arguments = toolCall.arguments
-        switch toolCall.name {
+        guard let action = Self.decode(name: toolCall.name, arguments: toolCall.arguments) else { return nil }
+        self = action
+    }
+
+    /// Decodes by tool name and arguments, the shape both live tool calls and stored actions take.
+    static func decode(name: String, arguments: JSONValue) -> Self? {
+        switch name {
         case "generate_image":
             guard let prompt = arguments["prompt"]?.string, !prompt.isEmpty else { return nil }
-            self = .generate(
+            return .generate(
                 prompt: prompt,
                 style: arguments["style"]?.string.flatMap(ImageStyle.init) ?? .photorealistic,
                 aspectRatio: arguments["aspect_ratio"]?.string.flatMap(AspectRatio.init) ?? .square
@@ -144,25 +162,88 @@ extension AssistantAction {
         case "edit_image":
             guard let instruction = arguments["instruction"]?.string, !instruction.isEmpty else { return nil }
             let target = arguments["target"]?.string?.trimmingCharacters(in: .whitespaces)
-            self = .edit(
+            return .edit(
                 instruction: instruction,
                 target: target?.isEmpty == false ? target : nil,
                 image: arguments["image"]?.int ?? 0
             )
         case "swap_face":
             guard let face = arguments["face_image"]?.int else { return nil }
-            self = .swapFace(targetImage: arguments["target_image"]?.int ?? 0, faceImage: face)
+            return .swapFace(targetImage: arguments["target_image"]?.int ?? 0, faceImage: face)
         case "compose_images":
             guard let instruction = arguments["instruction"]?.string, !instruction.isEmpty,
                   let images = arguments["images"]?.array?.compactMap(\.int), !images.isEmpty
             else { return nil }
-            self = .compose(
+            return .compose(
                 instruction: instruction,
                 images: images,
                 aspectRatio: arguments["aspect_ratio"]?.string.flatMap(AspectRatio.init)
             )
+        case "more_like_this":
+            // The language model calls it with no arguments; a stored batch keeps its count.
+            return .moreLikeThis(count: arguments["count"]?.int ?? batchCount)
         default:
             return nil
         }
+    }
+
+    /// The name of the tool call this action came from, for storing and reloading it.
+    var toolName: String {
+        switch self {
+        case .generate: "generate_image"
+        case .edit: "edit_image"
+        case .swapFace: "swap_face"
+        case .compose: "compose_images"
+        case .moreLikeThis: "more_like_this"
+        }
+    }
+
+    /// The arguments the tool call carried, so the action survives a JSON round-trip.
+    var toolArguments: JSONValue {
+        switch self {
+        case .generate(let prompt, let style, let ratio):
+            return ["prompt": .string(prompt), "style": .string(style.rawValue), "aspect_ratio": .string(ratio.rawValue)]
+        case .edit(let instruction, let target, let image):
+            var arguments: [String: JSONValue] = ["instruction": .string(instruction), "image": .number(Double(image))]
+            if let target { arguments["target"] = .string(target) }
+            return .object(arguments)
+        case .swapFace(let targetImage, let faceImage):
+            return ["target_image": .number(Double(targetImage)), "face_image": .number(Double(faceImage))]
+        case .compose(let instruction, let images, let ratio):
+            var arguments: [String: JSONValue] = [
+                "instruction": .string(instruction),
+                "images": .array(images.map { .number(Double($0)) }),
+            ]
+            if let ratio { arguments["aspect_ratio"] = .string(ratio.rawValue) }
+            return .object(arguments)
+        case .moreLikeThis(let count):
+            return ["count": .number(Double(count))]
+        }
+    }
+}
+
+extension AssistantAction: Codable {
+    /// Stored as the tool call that created it: `{name, arguments}`. A batch round-trips with its count,
+    /// an empty-argument call reads back as the default batch size.
+    private enum CodingKeys: String, CodingKey {
+        case name, arguments
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let name = try container.decode(String.self, forKey: .name)
+        let arguments = try container.decodeIfPresent(JSONValue.self, forKey: .arguments) ?? .object([:])
+        guard let action = Self.decode(name: name, arguments: arguments) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .name, in: container, debugDescription: "Unknown tool \"\(name)\""
+            )
+        }
+        self = action
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(toolName, forKey: .name)
+        try container.encode(toolArguments, forKey: .arguments)
     }
 }

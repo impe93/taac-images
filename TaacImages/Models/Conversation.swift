@@ -65,10 +65,12 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var attachments: [Attachment] = []
     /// The steps the assistant took for this message, kept collapsed under the bubble.
     var steps: [TimelineStep] = []
+    /// The batch of alternative takes drawn for this message, shown as a grid to choose from.
+    var variantBatch: VariantBatch?
 }
 
 extension ChatMessage {
-    /// Messages stored before attachments and steps existed decode with them missing.
+    /// Messages stored before attachments, steps and batches existed decode with them missing.
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         id = try fields.decode(UUID.self, forKey: .id)
@@ -76,6 +78,25 @@ extension ChatMessage {
         text = try fields.decode(String.self, forKey: .text)
         attachments = try fields.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
         steps = try fields.decodeIfPresent([TimelineStep].self, forKey: .steps) ?? []
+        variantBatch = try fields.decodeIfPresent(VariantBatch.self, forKey: .variantBatch)
+    }
+}
+
+/// A batch of alternative takes of one image, drawn in a single turn and offered as a grid.
+/// None of its takes joins the version strip; the chosen one is promoted to a version when picked.
+struct VariantBatch: Identifiable, Codable, Equatable {
+    var id = UUID()
+    /// The version the takes were drawn from, and the one the chosen take copies.
+    let parentVersionID: UUID
+    /// The take the user picked, once they picked one. Only one take per batch can be picked.
+    var chosenID: UUID?
+    let items: [Variant]
+
+    /// One take in the batch: its file and the seed it was rendered with.
+    struct Variant: Identifiable, Codable, Equatable {
+        var id = UUID()
+        let fileName: String
+        let seed: Int
     }
 }
 
@@ -99,10 +120,13 @@ struct ImageVersion: Identifiable, Codable, Equatable {
     var size: PixelSize?
     /// The images it read — uploads or the image it edited — as file names in the conversation folder.
     var inputFiles: [String] = []
+    /// The tool call that created it, so the same action can be replayed for more takes.
+    /// `nil` for versions stored before actions were kept.
+    var action: AssistantAction?
 }
 
 extension ImageVersion {
-    /// Versions stored before `prompt`, `seed`, `size` and `inputFiles` existed decode with them missing.
+    /// Versions stored before `prompt`, `seed`, `size`, `inputFiles` and `action` existed decode with them missing.
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         id = try fields.decode(UUID.self, forKey: .id)
@@ -112,5 +136,6 @@ extension ImageVersion {
         seed = try fields.decodeIfPresent(Int.self, forKey: .seed)
         size = try fields.decodeIfPresent(PixelSize.self, forKey: .size)
         inputFiles = try fields.decodeIfPresent([String].self, forKey: .inputFiles) ?? []
+        action = try fields.decodeIfPresent(AssistantAction.self, forKey: .action)
     }
 }

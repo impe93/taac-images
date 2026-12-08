@@ -176,37 +176,51 @@ final class AppModel {
 
             case .act(let action):
                 timeline.end(.done)
-                timeline.begin(action.timelineText)
-                let fileName = "image-\(UUID().uuidString).png"
-                // The locked seed, when the user fixed one; otherwise a fresh one per generation.
-                let seed = (conversation.seedLocked ? conversation.fixedSeed : nil) ?? Int.random(in: 0..<1_000_000_000)
-                let planner = PipelinePlanner(catalog: catalog, imageSize: ConversationStore.pixelSize)
-                let plan = try planner.plan(
-                    action,
-                    for: conversation,
-                    folder: store.folder(for: id),
-                    output: store.folder(for: id).appending(path: fileName),
-                    seed: seed
-                )
-                activity = EngineProgress(stage: .loading, fraction: nil)
-                switch plan.step {
-                case .generate(let operation): _ = try await engine.run(operation, onProgress: report)
-                case .edit(let operation): _ = try await engine.run(operation, onProgress: report)
-                }
-                timeline.end(.done)
-                let steps = timeline.steps
-                let version = ImageVersion(
-                    fileName: fileName,
-                    description: plan.description,
-                    prompt: plan.prompt,
-                    seed: seed,
-                    size: plan.size,
-                    inputFiles: plan.inputFiles
-                )
-                store.update(id) {
-                    $0.versions.append(version)
-                    $0.selectedVersionID = version.id
-                    $0.messages.append(ChatMessage(role: .assistant, text: action.confirmation, steps: steps))
+                switch action {
+                case .moreLikeThis(let count):
+                    guard let parent = conversation.selectedVersion else { throw PipelineError.noImageToEdit }
+                    let batch = try await drawVariants(of: parent, count: count, conversationID: id, onProgress: report)
+                    let steps = timeline.steps
+                    store.update(id) {
+                        $0.messages.append(
+                            ChatMessage(role: .assistant, text: action.confirmation, steps: steps, variantBatch: batch)
+                        )
+                    }
+
+                default:
+                    timeline.begin(action.timelineText)
+                    let fileName = "image-\(UUID().uuidString).png"
+                    // The locked seed, when the user fixed one; otherwise a fresh one per generation.
+                    let seed = (conversation.seedLocked ? conversation.fixedSeed : nil) ?? Int.random(in: 0..<1_000_000_000)
+                    let planner = PipelinePlanner(catalog: catalog, imageSize: ConversationStore.pixelSize)
+                    let plan = try planner.plan(
+                        action,
+                        for: conversation,
+                        folder: store.folder(for: id),
+                        output: store.folder(for: id).appending(path: fileName),
+                        seed: seed
+                    )
+                    activity = EngineProgress(stage: .loading, fraction: nil)
+                    switch plan.step {
+                    case .generate(let operation): _ = try await engine.run(operation, onProgress: report)
+                    case .edit(let operation): _ = try await engine.run(operation, onProgress: report)
+                    }
+                    timeline.end(.done)
+                    let steps = timeline.steps
+                    let version = ImageVersion(
+                        fileName: fileName,
+                        description: plan.description,
+                        prompt: plan.prompt,
+                        seed: seed,
+                        size: plan.size,
+                        inputFiles: plan.inputFiles,
+                        action: action
+                    )
+                    store.update(id) {
+                        $0.versions.append(version)
+                        $0.selectedVersionID = version.id
+                        $0.messages.append(ChatMessage(role: .assistant, text: action.confirmation, steps: steps))
+                    }
                 }
             }
         } catch is CancellationError {
@@ -218,6 +232,123 @@ final class AppModel {
             let steps = timeline.steps
             store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: error.localizedDescription, steps: steps)) }
         }
+    }
+
+    /// Draws a batch of alternative takes of the image on the canvas, without asking the language
+    /// model: what the "More like this" button does.
+    func explore() async {
+        guard !isBusy, let conversation = store.selected, let parent = conversation.selectedVersion else { return }
+        let id = conversation.id
+        workingOn = id
+        activity = EngineProgress(stage: .loading, fraction: nil)
+        timeline.reset()
+        defer {
+            activity = nil
+            workingOn = nil
+            timeline.reset()
+        }
+
+        do {
+            let report: (EngineProgress) -> Void = { [weak self] in
+                self?.activity = $0
+                self?.timeline.progress($0)
+            }
+            let batch = try await drawVariants(
+                of: parent,
+                count: AssistantAction.batchCount,
+                conversationID: id,
+                onProgress: report
+            )
+            let steps = timeline.steps
+            let text = AssistantAction.moreLikeThis(count: AssistantAction.batchCount).confirmation
+            store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: text, steps: steps, variantBatch: batch)) }
+        } catch is CancellationError {
+            timeline.end(.stopped)
+            let steps = timeline.steps
+            store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: "Stopped.", steps: steps)) }
+        } catch {
+            timeline.end(.failed)
+            let steps = timeline.steps
+            store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: error.localizedDescription, steps: steps)) }
+        }
+    }
+
+    /// Promotes a batch take to a version: it joins the strip, lands on the canvas, and carries the
+    /// parent's action, so edits and further takes build on it. Only the first pick of a batch counts;
+    /// later taps on other takes are ignored.
+    func choose(_ variant: VariantBatch.Variant, in conversationID: UUID) {
+        store.update(conversationID) { conversation in
+            guard let index = conversation.messages.firstIndex(where: { message in
+                guard let batch = message.variantBatch, batch.chosenID == nil else { return false }
+                return batch.items.contains(variant)
+            }),
+                let parentVersionID = conversation.messages[index].variantBatch?.parentVersionID,
+                let parent = conversation.versions.first(where: { $0.id == parentVersionID })
+            else { return }
+            conversation.messages[index].variantBatch?.chosenID = variant.id
+            let version = ImageVersion(
+                fileName: variant.fileName,
+                description: parent.description,
+                prompt: parent.prompt,
+                seed: variant.seed,
+                size: parent.size,
+                inputFiles: parent.inputFiles,
+                action: parent.action
+            )
+            conversation.versions.append(version)
+            conversation.selectedVersionID = version.id
+        }
+    }
+
+    /// Draws `count` alternative takes of `parent` — the same action replayed with fresh seeds —
+    /// one after another in the same turn, so the engine stays loaded between them. The takes stay
+    /// out of the version strip until one is chosen; a failed or stopped batch deletes what it drew.
+    private func drawVariants(
+        of parent: ImageVersion,
+        count: Int,
+        conversationID: UUID,
+        onProgress: @escaping (EngineProgress) -> Void
+    ) async throws -> VariantBatch {
+        let folder = store.folder(for: conversationID)
+        let planner = PipelinePlanner(catalog: catalog, imageSize: ConversationStore.pixelSize)
+        // A batch ignores the conversation's locked seed: its whole point is variety.
+        let seeds = Self.distinctSeeds(count: count)
+        var items: [VariantBatch.Variant] = []
+        do {
+            for (index, seed) in seeds.enumerated() {
+                timeline.begin("Another take \(index + 1) of \(count)")
+                let fileName = "image-\(UUID().uuidString).png"
+                let plan = try planner.variantPlan(
+                    of: parent,
+                    folder: folder,
+                    output: folder.appending(path: fileName),
+                    seed: seed
+                )
+                activity = EngineProgress(stage: .loading, fraction: nil)
+                switch plan.step {
+                case .generate(let operation): _ = try await engine.run(operation, onProgress: onProgress)
+                case .edit(let operation): _ = try await engine.run(operation, onProgress: onProgress)
+                }
+                timeline.end(.done)
+                items.append(VariantBatch.Variant(fileName: fileName, seed: seed))
+            }
+        } catch {
+            for item in items {
+                try? FileManager.default.removeItem(at: folder.appending(path: item.fileName))
+            }
+            throw error
+        }
+        return VariantBatch(parentVersionID: parent.id, items: items)
+    }
+
+    /// `count` different seeds from the range generations draw from, so a batch really varies.
+    private static func distinctSeeds(count: Int) -> [Int] {
+        var seeds: [Int] = []
+        while seeds.count < count {
+            let seed = Int.random(in: 0..<1_000_000_000)
+            if !seeds.contains(seed) { seeds.append(seed) }
+        }
+        return seeds
     }
 
     /// Gives the conversation its short title and description. A naming failure must not lose the

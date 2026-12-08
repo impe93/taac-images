@@ -204,8 +204,8 @@ struct AppModelTests {
         model.setSeed(4242, locked: false, for: id)
 
         await model.send("A fox")
-        let seed = try #require(engine.operations(of: GenerateOperation.self).first)?.seed
-        #expect(seed != 4242)
+        let operation = try #require(engine.operations(of: GenerateOperation.self).first)
+        #expect(operation.seed != 4242)
     }
 
     @Test func clearingTheSeedLiftsTheLock() {
@@ -305,5 +305,164 @@ struct AppModelTests {
 
         #expect(model.store.selected?.versions.isEmpty == true)
         #expect(model.store.selected?.selectedVersionID == nil)
+    }
+
+    // MARK: - More like this
+
+    /// A conversation with one generated image on the canvas, ready for a batch of takes.
+    private func withGeneratedImage(engine: FakeEngine) async -> AppModel {
+        engine.script = [
+            Fixture.names(title: "Manga fox", summary: "A manga-style fox"),
+            Fixture.toolCall("generate_image", ["prompt": "A red fox", "style": "illustration", "aspect_ratio": "1:1"]),
+        ]
+        let model = readyModel(engine: engine)
+        await model.send("A manga fox")
+        return model
+    }
+
+    @Test func aBatchOfMoreLikeThisTakesIsDrawnInOneTurn() async throws {
+        let engine = FakeEngine()
+        let model = await withGeneratedImage(engine: engine)
+        #expect(model.store.selected?.versions.count == 1)
+
+        engine.results["chat"] = Fixture.toolCall("more_like_this", [:])
+        await model.send("Show me more")
+
+        // The whole batch runs in the one turn: the original plus one run per take.
+        let generations = engine.operations(of: GenerateOperation.self)
+        #expect(generations.count == 1 + AssistantAction.batchCount)
+        let original = try #require(generations.first)
+        let takes = generations.suffix(AssistantAction.batchCount)
+        #expect(Set(takes.map(\.seed)).count == AssistantAction.batchCount)
+        // Same prompt and shape as the image the takes are of.
+        #expect(takes.allSatisfy {
+            $0.prompt == original.prompt && ($0.width, $0.height) == (original.width, original.height)
+        })
+
+        let conversation = try #require(model.store.selected)
+        let batch = try #require(conversation.messages.last?.variantBatch)
+        #expect(batch.parentVersionID == conversation.versions.first?.id)
+        #expect(batch.items.count == AssistantAction.batchCount)
+        #expect(batch.items.map(\.seed) == takes.map(\.seed))
+        #expect(Set(batch.items.map(\.fileName)).count == AssistantAction.batchCount)
+        #expect(batch.chosenID == nil)
+        // The takes stay out of the version strip until one is chosen.
+        #expect(conversation.versions.count == 1)
+        #expect(conversation.messages.last?.text == AssistantAction.moreLikeThis(count: AssistantAction.batchCount).confirmation)
+    }
+
+    @Test func aBatchIgnoresTheLockedSeedForVariety() async throws {
+        let engine = FakeEngine()
+        let model = await withGeneratedImage(engine: engine)
+        let id = try #require(model.store.selected?.id)
+        model.setSeed(4242, locked: true, for: id)
+        #expect(model.store.selected?.seedLocked == true)
+
+        engine.results["chat"] = Fixture.toolCall("more_like_this", [:])
+        await model.send("Show me more")
+
+        // The locked seed never reaches a batch: its whole point is to vary, so every take
+        // draws its own seed instead of reusing the fixed one.
+        let takes = engine.operations(of: GenerateOperation.self).dropFirst()
+        #expect(takes.count == AssistantAction.batchCount)
+        #expect(Set(takes.map(\.seed)).count == AssistantAction.batchCount)
+        #expect(!takes.contains { $0.seed == 4242 })
+    }
+
+    @Test func choosingATakePromotesItAndLaterTapsAreIgnored() async throws {
+        let engine = FakeEngine()
+        let model = await withGeneratedImage(engine: engine)
+        engine.results["chat"] = Fixture.toolCall("more_like_this", [:])
+        await model.send("Show me more")
+
+        let conversation = try #require(model.store.selected)
+        let parent = try #require(conversation.versions.first)
+        let batch = try #require(conversation.messages.last?.variantBatch)
+        let take = try #require(batch.items.first)
+
+        model.choose(take, in: conversation.id)
+
+        let after = try #require(model.store.selected)
+        let promoted = try #require(after.versions.last)
+        #expect(promoted.fileName == take.fileName)
+        #expect(promoted.seed == take.seed)
+        // It carries the parent forward: what it shows, its request, its shape and its inputs,
+        // and the action it was made from, so edits and further takes build on it.
+        #expect(promoted.description == parent.description)
+        #expect(promoted.prompt == parent.prompt)
+        #expect(promoted.size == parent.size)
+        #expect(promoted.inputFiles == parent.inputFiles)
+        #expect(promoted.action == parent.action)
+        #expect(after.selectedVersionID == promoted.id)
+        #expect(after.messages.last?.variantBatch?.chosenID == take.id)
+
+        // A second tap on another take of the same batch is ignored.
+        let other = try #require(batch.items.dropFirst().first)
+        model.choose(other, in: conversation.id)
+        let final = try #require(model.store.selected)
+        #expect(final.versions.count == 2)
+        #expect(final.selectedVersion?.id == promoted.id)
+        #expect(final.messages.last?.variantBatch?.chosenID == take.id)
+    }
+
+    @Test func theExploreButtonDrawsABatchWithoutAskingTheLanguageModel() async throws {
+        let engine = FakeEngine()
+        let model = await withGeneratedImage(engine: engine)
+        let chats = engine.operations(of: ChatOperation.self).count
+
+        await model.explore()
+
+        // No round-trip with the language model: the batch replays the version's own action.
+        #expect(engine.operations(of: ChatOperation.self).count == chats)
+        #expect(engine.operations(of: GenerateOperation.self).count == 1 + AssistantAction.batchCount)
+        let conversation = try #require(model.store.selected)
+        let batch = try #require(conversation.messages.last?.variantBatch)
+        #expect(batch.items.count == AssistantAction.batchCount)
+        #expect(Set(batch.items.map(\.seed)).count == AssistantAction.batchCount)
+        #expect(conversation.messages.last?.text == AssistantAction.moreLikeThis(count: AssistantAction.batchCount).confirmation)
+        #expect(conversation.versions.count == 1)
+    }
+
+    @Test func aBatchReplaysAnEditedImageFromItsOwnInputs() async throws {
+        let engine = FakeEngine()
+        engine.script = [
+            Fixture.names(title: "Cafe", summary: "A woman in a cafe"),
+            Fixture.toolCall("edit_image", ["instruction": "Make the sky pink.", "target": "the sky", "image": .number(1)]),
+        ]
+        let model = readyModel(engine: engine)
+        model.attach([Fixture.image(width: 640, height: 480, in: Fixture.folder())])
+
+        await model.send("Make the sky pink")
+        await model.explore()
+
+        let edits = engine.operations(of: EditOperation.self)
+        #expect(edits.count == 1 + AssistantAction.batchCount)
+        let conversation = try #require(model.store.selected)
+        let folder = model.store.folder(for: conversation.id)
+        let uploaded = conversation.attachments.map { folder.appending(path: $0.fileName).path }
+        // Every take reads the same files and repaints the same region as the original edit.
+        #expect(edits.dropFirst().allSatisfy { $0.images == uploaded && $0.maskTarget == "the sky" })
+        #expect(Set(edits.dropFirst().map(\.seed)).count == AssistantAction.batchCount)
+    }
+
+    @Test func exploringWithoutAnImageDoesNothing() async {
+        let engine = FakeEngine()
+        let model = readyModel(engine: engine)
+
+        await model.explore()
+
+        #expect(engine.operations.isEmpty)
+        #expect(model.store.conversations.flatMap(\.messages).isEmpty)
+    }
+
+    @Test func moreLikeThisWithoutAnImageIsExplainedInTheChat() async {
+        let engine = FakeEngine()
+        engine.results["chat"] = Fixture.toolCall("more_like_this", [:])
+        let model = readyModel(engine: engine)
+
+        await model.send("Show me more")
+
+        #expect(model.store.selected?.messages.last?.text == "There is no image to work on yet.")
+        #expect(model.store.selected?.versions.isEmpty == true)
     }
 }
