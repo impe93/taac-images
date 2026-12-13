@@ -70,6 +70,16 @@ struct GenerationModel: Identifiable, Hashable {
     }
 }
 
+/// A control network: it steers the generation model of a style so that a new image follows a guide drawn
+/// from a picture: the skeleton of a pose, the lines of a drawing or the depth of a photo.
+struct ControlModel: Hashable {
+    let descriptor: ModelDescriptor
+    /// The style of the generation model it steers: that model draws the image, from a prompt written for it.
+    let style: ImageStyle
+    /// The network was trained to steer this many steps.
+    let steps: Int
+}
+
 /// An instruction-based editing model that takes reference images.
 struct EditModel: Hashable {
     let descriptor: ModelDescriptor
@@ -90,6 +100,10 @@ struct LanguageModel: Identifiable, Hashable {
 /// Every model the app knows about. Adding a model is adding an entry here.
 struct ModelCatalog {
     let generationModels: [GenerationModel]
+    let controlModel: ControlModel
+    /// Reads how far away each part of a picture is, for the guide that keeps a layout: a Core ML package
+    /// the app runs itself, at `depthPackage` in the model's folder.
+    let depthModel: ModelDescriptor
     let editModel: EditModel
     /// Enlarges an image and keeps what it shows.
     let upscaleModel: ModelDescriptor
@@ -112,8 +126,11 @@ struct ModelCatalog {
 
     /// Image models every installation needs, whatever the chosen language model.
     var imageModels: [ModelDescriptor] {
-        generationModels.map(\.descriptor) + [editModel.descriptor, upscaleModel]
+        generationModels.map(\.descriptor) + [controlModel.descriptor, depthModel, editModel.descriptor, upscaleModel]
     }
+
+    /// The folder of the depth model's Core ML package, inside the model's own folder.
+    static let depthPackage = "DepthAnythingV2SmallF16.mlpackage"
 }
 
 extension ModelCatalog {
@@ -184,6 +201,28 @@ extension ModelCatalog {
                     """
             ),
         ],
+        controlModel: ControlModel(
+            descriptor: ModelDescriptor(
+                id: "alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1",
+                name: "Z-Image Turbo ControlNet Union",
+                summary: "Follows the pose or the layout of a picture",
+                sizeGB: 6.7,
+                license: .apache2,
+                // The latest release, trained to steer the 8 steps of the Turbo model.
+                files: ["Z-Image-Turbo-Fun-Controlnet-Union-2.1-2602-8steps.safetensors"]
+            ),
+            style: .photorealistic,
+            steps: 8
+        ),
+        depthModel: ModelDescriptor(
+            id: "apple/coreml-depth-anything-v2-small",
+            name: "Depth Anything V2 Small",
+            summary: "Reads the layout of a picture",
+            sizeGB: 0.05,
+            license: .apache2,
+            files: ["Manifest.json", "Data/com.apple.CoreML/model.mlmodel", "Data/com.apple.CoreML/weights/weight.bin"]
+                .map { "\(depthPackage)/\($0)" }
+        ),
         editModel: EditModel(
             descriptor: ModelDescriptor(
                 id: "mflux-community/qwen-image-2-1-turbo-mflux-q6",

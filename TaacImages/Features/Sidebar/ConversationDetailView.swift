@@ -54,6 +54,11 @@ struct ConversationDetailView: View {
                                 )
                             }
                         }
+                        if case .follow(_, _, let keep) = conversation.selectedVersion?.action {
+                            section("Kept from the picture") {
+                                row(keep.rawValue.capitalized, detail: "The rest from the prompt")
+                            }
+                        }
                         if case .finish = conversation.selectedVersion?.action {
                             section("Quality") {
                                 row("High", detail: "Enlarged, same picture")

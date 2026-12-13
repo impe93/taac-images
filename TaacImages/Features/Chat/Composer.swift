@@ -23,7 +23,7 @@ struct Composer: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.Palette.secondaryText)
-                        .help("Attach photos to edit, or to take a face, a pose or an outfit from")
+                        .help("Attach photos to edit, to follow a pose, a sketch or a layout, or to take a face or an outfit from")
                     TextField(
                         model.draftMark == nil ? "Enter your message here..." : "What should happen there?",
                         text: $draft,

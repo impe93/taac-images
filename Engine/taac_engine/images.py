@@ -1,5 +1,7 @@
-"""The image models: text-to-image, instruction-based editing, extending and enlarging, through mflux."""
+"""The image models: text-to-image, following a guide, instruction-based editing, extending and enlarging,
+through mflux."""
 
+import copy
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +12,9 @@ from mflux.models.qwen21.model.qwen21_text_encoder.grounding import QwenImage21G
 from mflux.models.qwen21.variants.edit.qwen_image_21_edit import QwenImage21Edit
 from mflux.models.seedvr2.variants.upscale.seedvr2 import SeedVR2
 from mflux.models.z_image import ZImage
+from mflux.models.z_image.variants.controlnet.control_types import ControlSpec, ControlType
+from mflux.models.z_image.variants.controlnet.controlnet_util import ZImageControlnetUtil
+from mflux.models.z_image.variants.controlnet.z_image_turbo_controlnet import ZImageTurboControlnet
 from mflux.utils.exif_orientation import open_oriented
 from PIL import Image, ImageFilter
 
@@ -38,6 +43,14 @@ GENERATION_FAMILIES = {
     "anima-turbo": lambda path: Anima(model_path=str(path), model_config=ModelConfig.anima_turbo()),
 }
 
+# The form the pool keeps the photorealistic model in while a control network steers it.
+GUIDED = "guided"
+
+# The app draws every guide itself, light on black: the skeleton of a pose, the outlines of a sketch, the
+# depth of a scene. mflux would prepare it once more for its kind, with networks that need PyTorch, which
+# the runtime leaves out: the guide reaches the control network as the app drew it.
+ZImageControlnetUtil._preprocess = staticmethod(lambda image, kind: image)
+
 # Side, in pixels, of the square the reference images of an edit are scaled to fit.
 REFERENCE = 1024
 # A masked edit repaints one region and copies the rest from the source: a smaller reference is as good, and faster.
@@ -58,16 +71,16 @@ BLEND = 48
 EMPTY = "white"
 
 
-def _warm(request: dict, report, pool, loader):
-    """The model of the request, loaded on first use."""
-    if not pool.is_loaded(request["model"]):
+def _warm(request: dict, report, pool, loader, form: str = "", also: tuple[str, ...] = ()):
+    """The model of the request in `form`, loaded on first use."""
+    if not pool.is_loaded(request["model"], form):
         report.progress("loading")
-    return pool.get(request["model"], loader)
+    return pool.get(request["model"], loader, form, also)
 
 
-def _load(request: dict, report, pool, loader):
-    """The model of the request, set to report each of its denoising steps."""
-    model = _warm(request, report, pool, lambda path: _with_progress(loader(path)))
+def _load(request: dict, report, pool, loader, form: str = "", also: tuple[str, ...] = ()):
+    """The model of the request in `form`, set to report each of its denoising steps."""
+    model = _warm(request, report, pool, lambda path: _with_progress(loader(path)), form, also)
     model.progress.report = report
     report.progress("rendering", 0)
     return model
@@ -108,6 +121,33 @@ def generate(request: dict, report, pool) -> dict:
         num_inference_steps=request["steps"],
         width=request["width"],
         height=request["height"],
+    )
+    return _save(image.image.convert("RGB"), request["output"])
+
+
+def _guided_model(path, control_net: Path):
+    """The photorealistic model with the control network beside it, held in 8 bits as the model is."""
+    config = copy.copy(ModelConfig.z_image_turbo_controlnet_union_2_1())
+    config.controlnet_model = str(control_net)
+    return ZImageTurboControlnet(model_path=str(path), model_config=config, quantize=8)
+
+
+def follow(request: dict, report, pool) -> dict:
+    """Text-to-image that keeps what `guide` shows: a picture the app drew of what the new image takes from
+    another one (the skeleton of a pose, the outlines of a sketch, the depth of a scene), `width` by `height`.
+    The network in `control_net` holds the drawing to it with `strength`; everything else comes from the prompt.
+    """
+    control_net = request["control_net"]
+    model = _load(request, report, pool, lambda path: _guided_model(path, pool.path(control_net)), GUIDED, (control_net,))
+    image = model.generate_image(
+        seed=request["seed"],
+        prompt=request["prompt"],
+        # Any kind: the network tells a pose from outlines or depth by looking at the guide.
+        controls=[ControlSpec(type=ControlType.hed, image_path=request["guide"])],
+        num_inference_steps=request["steps"],
+        width=request["width"],
+        height=request["height"],
+        controlnet_strength=request["strength"],
     )
     return _save(image.image.convert("RGB"), request["output"])
 

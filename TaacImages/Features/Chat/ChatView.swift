@@ -30,7 +30,7 @@ struct ChatView: View {
                 .defaultScrollAnchor(.top, for: .alignment)
                 .scrollIndicators(.never)
             } else {
-                Text("Describe an image to create it.\nAttach photos to edit them, swap a face\nor combine several images into one.")
+                Text("Describe an image to create it.\nAttach photos to edit them, swap a face, combine them,\nor follow their pose, a sketch or a layout.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Theme.Palette.secondaryText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

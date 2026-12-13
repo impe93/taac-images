@@ -3,6 +3,8 @@ import Foundation
 /// A model run that produces the next version of the image.
 enum PipelineStep: Equatable {
     case generate(GenerateOperation)
+    /// The guide is drawn from `picture` first, into the operation's `guide` file.
+    case follow(FollowOperation, picture: URL, keep: GuideKind)
     case edit(EditOperation)
     case extend(ExtendOperation)
     case upscale(UpscaleOperation)
@@ -21,6 +23,7 @@ struct PipelinePlan: Equatable {
     var size: PixelSize {
         switch step {
         case .generate(let operation): PixelSize(width: operation.width, height: operation.height)
+        case .follow(let operation, _, _): PixelSize(width: operation.width, height: operation.height)
         case .edit(let operation): PixelSize(width: operation.width, height: operation.height)
         case .extend(let operation): PixelSize(width: operation.width, height: operation.height)
         case .upscale(let operation): PixelSize(width: operation.width, height: operation.height)
@@ -46,11 +49,12 @@ enum PipelineError: LocalizedError, Equatable {
 
 /// Turns the assistant's decision into the model run that carries it out.
 ///
-/// Routing rule: new images come from the generation model that matches the style; anything that must
-/// respect existing pixels goes to the edit model, masked to a region whenever the change is local so the
-/// rest of the image is kept exactly as it was — the area the user marked, or the object the assistant
-/// named; an image that gets more room goes to the edit model too, which fills only the new space; an image
-/// that only has to grow goes to the upscale model.
+/// Routing rule: new images come from the generation model that matches the style; a new image that follows
+/// the pose or the layout of a picture comes from the photorealistic model steered by the
+/// control network; anything that must respect existing pixels goes to the edit model, masked to a region
+/// whenever the change is local so the rest of the image is kept exactly as it was — the area the user
+/// marked, or the object the assistant named; an image that gets more room goes to the edit model too,
+/// which fills only the new space; an image that only has to grow goes to the upscale model.
 struct PipelinePlanner {
     let catalog: ModelCatalog
     /// Pixel size of an image file.
@@ -98,6 +102,15 @@ struct PipelinePlanner {
                 description: prompt,
                 prompt: prompt,
                 inputFiles: []
+            )
+
+        case .follow(let prompt, let image, let keep):
+            let picture = try source(image)
+            return PipelinePlan(
+                step: follow(prompt: prompt, picture: picture, keep: keep, size: outputSize(matching: picture), seed: seed, output: output),
+                description: prompt,
+                prompt: prompt,
+                inputFiles: [picture.fileName]
             )
 
         case .edit(let instruction, let target, let image, let strength, let area):
@@ -201,6 +214,30 @@ struct PipelinePlanner {
             seed: seed,
             output: output.path
         ))
+    }
+
+    /// The model run of a new image that follows a picture: the generation model the control network steers,
+    /// holding the drawing to the guide of `keep` as strictly as that kind of guide asks. The guide is drawn
+    /// next to the output, and named after it.
+    private func follow(prompt: String, picture: Source, keep: GuideKind, size: PixelSize, seed: Int, output: URL) -> PipelineStep {
+        let control = catalog.controlModel
+        let model = catalog.generationModel(for: control.style)
+        return .follow(
+            FollowOperation(
+                model: model.descriptor.id,
+                controlNet: control.descriptor.id,
+                prompt: model.prefixed(prompt),
+                guide: output.deletingPathExtension().appendingPathExtension("guide.png").path,
+                strength: keep.strength,
+                width: size.width,
+                height: size.height,
+                steps: control.steps,
+                seed: seed,
+                output: output.path
+            ),
+            picture: picture.url,
+            keep: keep
+        )
     }
 
     /// The model run every edit-style action shares: the edit model over the source images.
@@ -310,6 +347,22 @@ struct PipelinePlanner {
                 ),
                 description: newPrompt ?? version.description,
                 prompt: newPrompt ?? version.prompt,
+                inputFiles: version.inputFiles
+            )
+
+        case .follow(let prompt, _, let keep):
+            let picture = try source(at: 0)
+            return PipelinePlan(
+                step: follow(
+                    prompt: prompt,
+                    picture: picture,
+                    keep: keep,
+                    size: version.size ?? outputSize(matching: picture),
+                    seed: seed,
+                    output: output
+                ),
+                description: version.description,
+                prompt: version.prompt,
                 inputFiles: version.inputFiles
             )
 

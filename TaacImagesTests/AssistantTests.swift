@@ -112,6 +112,15 @@ struct AssistantTests {
         #expect(prompt.contains("`subtle`"))
         #expect(prompt.contains("- finish_image:"))
         #expect(prompt.contains("- extend_image:"))
+        #expect(prompt.contains("- follow_image:"))
+        #expect(prompt.contains("`keep` is pose when"))
+        #expect(prompt.contains("and layout for anything else"))
+    }
+
+    @Test func aPoseInAPhotoIsFollowedNotDescribed() {
+        let sighted = Assistant.systemPrompt(catalog: catalog, showsPhotos: true)
+        #expect(sighted.contains("A pose, a sketch or a layout is something words cannot pin down: use follow_image."))
+        #expect(!sighted.contains("a kind of outfit, a pose"))
     }
 
     @Test func anEmptyCanvasIsStated() {

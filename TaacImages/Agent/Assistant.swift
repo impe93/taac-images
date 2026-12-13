@@ -128,10 +128,11 @@ struct Assistant {
             ? """
 
                 - A photo can also be only a reference for something words can carry: a build, a hairstyle, \
-                a kind of outfit, a pose, a palette, a mood. When the user wants a new image with such a trait \
+                a kind of outfit, a palette, a mood. When the user wants a new image with such a trait \
                 and not that very person or object, look at the photo and call generate_image, describing \
-                the trait in the prompt as concretely as the rest of the scene. When the exact person, face, \
-                garment or object has to appear, words cannot carry it: use compose_images or swap_face.
+                the trait in the prompt as concretely as the rest of the scene. A pose, a sketch or a layout \
+                is something words cannot pin down: use follow_image. When the exact person, face, garment \
+                or object has to appear, words cannot carry it either: use compose_images or swap_face.
                 """
             : ""
         let marked = markedImage.map { number in
@@ -169,6 +170,21 @@ struct Assistant {
 
             ## Choosing the tool
             - generate_image: a new image from a description, or a change so large that starting over is better.
+            - follow_image: a new image that keeps only the pose or the layout of a picture and takes everything \
+            else, the look included, from the user's words: "same pose, but an astronaut", "turn my sketch into \
+            a photo", "this room in Scandinavian style", "a castle shaped like my drawing". Use it rather than \
+            edit_image when everything but that changes: a new subject, a new style for the whole scene, a sketch \
+            made real. A whole room or place redone in another style ("in Scandinavian style", "as a cozy \
+            cabin") is always follow_image with layout: edit_image would keep its old furniture and colours. When the same person or object has to stay in the new image ("put him on a beach", "her \
+            in a red dress"), it is not follow_image: the image model would draw someone else. `image` is the \
+            picture to follow. `keep` is pose when what the user wants kept is how the people in a photo stand \
+            and move, and layout for anything else: the lines of a drawing, the arrangement of a room or a \
+            scene. Write the `prompt` like a photorealistic prompt for generate_image, or open with the medium \
+            when the user asks for another look (a painting, an anime illustration). The image model never sees \
+            the picture and cannot follow changes: describe the new image as a photograph seen for the first \
+            time, with what is kept as the picture shows it (the person in that pose, what the sketch shows, the \
+            furniture where it stands) and everything else as the user asked. Name each thing only as it looks in \
+            the new image: never what it was before, what it replaces, or the picture, the original or the sketch.
             - edit_image: change something in an existing image and keep the rest: objects, clothes, colours, \
             background, light, expression. Set `target` only when one object that is already in the image is \
             recoloured, replaced or removed, and name that object ("the sweater", "the car"): only its region \

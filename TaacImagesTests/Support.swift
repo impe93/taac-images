@@ -38,6 +38,17 @@ final class FakeEngine: Engine {
     }
 }
 
+/// Draws no guide: records what it was asked for, and fails when told to.
+final class FakeGuides {
+    private(set) var drawn: [(keep: GuideKind, picture: URL, size: PixelSize, output: URL)] = []
+    var error: Error?
+
+    func draw(_ keep: GuideKind, _ picture: URL, _ size: PixelSize, _ output: URL) async throws {
+        drawn.append((keep, picture, size, output))
+        if let error { throw error }
+    }
+}
+
 enum Fixture {
     /// A fresh folder under the temporary directory.
     static func folder() -> URL {
@@ -69,7 +80,12 @@ enum Fixture {
     }
 
     /// An app model on a fake engine, with nothing on disk and its own preferences.
-    static func appModel(engine: FakeEngine, installed: [ModelDescriptor] = [], memoryGB: Int = 32) -> AppModel {
+    static func appModel(
+        engine: FakeEngine,
+        guides: FakeGuides = FakeGuides(),
+        installed: [ModelDescriptor] = [],
+        memoryGB: Int = 32
+    ) -> AppModel {
         let models = folder()
         for model in installed {
             let path = ModelLibrary.folder(for: model.id, in: models)
@@ -80,6 +96,7 @@ enum Fixture {
         return AppModel(
             catalog: catalog,
             engine: engine,
+            drawGuide: guides.draw,
             store: ConversationStore(root: folder()),
             library: ModelLibrary(
                 folder: models,

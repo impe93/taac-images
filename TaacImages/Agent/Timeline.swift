@@ -116,6 +116,16 @@ extension ImageSide {
     }
 }
 
+extension GuideKind {
+    /// What a new image keeps of the picture it follows, as the app says it.
+    var title: String {
+        switch self {
+        case .pose: "the pose"
+        case .layout: "the layout"
+        }
+    }
+}
+
 extension RenderQuality {
     /// What the timeline adds about the quality, when it is not the standard one.
     var timelineNote: String {
@@ -151,6 +161,8 @@ extension AssistantAction {
         switch self {
         case .generate(let prompt, let style, let ratio, let quality, _):
             return "Drawing a new image — “\(prompt)”, \(style.timelineName), \(ratio.shapeName) shape\(quality.timelineNote)"
+        case .follow(let prompt, let image, let keep):
+            return "Drawing a new image that keeps \(keep.title) of \(Self.imageName(image)) — “\(prompt)”"
         case .edit(let instruction, let target, let image, let strength, let area):
             let focused = target.map { ", focusing on \($0)" } ?? ""
             let touch = strength == .subtle ? ", with a light touch" : ""

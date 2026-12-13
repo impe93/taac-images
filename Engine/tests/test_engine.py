@@ -25,6 +25,7 @@ from taac_engine.__main__ import Reporter
 from taac_engine.chat import marked_strings, no_media_marks, no_reasoning, split_tool_call
 from taac_engine import images
 from taac_engine.images import _keep_untouched
+from mflux.models.z_image.variants.controlnet.controlnet_util import ZImageControlnetUtil
 from taac_engine.pool import ModelPool
 from taac_engine.vision import OUTLINE, with_image_parts
 
@@ -214,6 +215,46 @@ class KeepUntouchedTests(unittest.TestCase):
         self.assertIs(_keep_untouched(self.source, edited), edited)
 
 
+class FollowTests(unittest.TestCase):
+    """The follow request, with the steered model replaced by one that hands back a blank image."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.calls, self.loads = [], []
+        model = SimpleNamespace(
+            progress=SimpleNamespace(report=None),
+            generate_image=lambda **options: self.calls.append(options)
+            or SimpleNamespace(image=Image.new("RGB", (options["width"], options["height"]))),
+        )
+        pool = SimpleNamespace(
+            is_loaded=lambda repo, form="": False,
+            get=lambda repo, load, form="", also=(): self.loads.append((repo, form, also)) or model,
+        )
+        request = {
+            "model": "a/photo", "control_net": "a/control", "seed": 5, "prompt": "An astronaut on the moon.",
+            "guide": str(self.folder / "next.guide.png"), "strength": 0.9, "width": 896, "height": 1152, "steps": 8,
+            "output": str(self.folder / "next.png"),
+        }
+        report = SimpleNamespace(progress=lambda stage, fraction=None: None)
+        self.result = images.follow(request, report, pool)
+
+    def test_the_photorealistic_model_is_loaded_with_the_network_beside_it(self):
+        # Its own form: the same weights without the network are released, and the network counts in its footprint.
+        self.assertEqual(self.loads, [("a/photo", images.GUIDED, ("a/control",))])
+
+    def test_the_drawing_is_held_to_the_guide_as_strictly_as_asked(self):
+        call = self.calls[0]
+        self.assertEqual([str(control.image_path) for control in call["controls"]], [str(self.folder / "next.guide.png")])
+        self.assertEqual(call["controlnet_strength"], 0.9)
+        self.assertEqual((call["width"], call["height"], call["num_inference_steps"], call["seed"]), (896, 1152, 8, 5))
+        with Image.open(self.result["path"]) as drawn:
+            self.assertEqual(drawn.size, (896, 1152))
+
+    def test_the_guide_reaches_the_network_as_the_app_drew_it(self):
+        guide = Image.new("RGB", (64, 64), "red")
+        self.assertIs(ZImageControlnetUtil._preprocess(guide, "pose"), guide)
+
+
 class EditTests(unittest.TestCase):
     """The edit request, with the edit model replaced by one that paints a white square on the source."""
 
@@ -231,7 +272,7 @@ class EditTests(unittest.TestCase):
             generate_image=lambda **options: self.calls.append(options)
             or SimpleNamespace(image=Image.fromarray(rendered.astype(np.uint8)), verification=self.verification),
         )
-        self.pool = SimpleNamespace(is_loaded=lambda repo: True, get=lambda repo, load: model)
+        self.pool = SimpleNamespace(is_loaded=lambda repo, form="": True, get=lambda repo, load, *options: model)
         self.request = {
             "model": "a/edit", "seed": 1, "prompt": "Add a white square.", "steps": 8, "width": 256, "height": 256,
             "images": [str(folder / "source.png")], "output": str(folder / "edited.png"),
@@ -281,7 +322,7 @@ class MarkedEditTests(unittest.TestCase):
             generate_image=lambda **options: self.calls.append(options)
             or SimpleNamespace(image=Image.new("RGB", (options["width"], options["height"]), "white")),
         )
-        pool = SimpleNamespace(is_loaded=lambda repo: True, get=lambda repo, load: model)
+        pool = SimpleNamespace(is_loaded=lambda repo, form="": True, get=lambda repo, load, *options: model)
         request = {
             "model": "a/edit", "seed": 1, "prompt": "Remove the lamp.", "steps": 8, "width": 2048, "height": 1536,
             "images": [str(folder / "source.png")], "area": [0.5, 0.25, 0.75, 0.75], "output": str(folder / "edited.png"),
@@ -318,7 +359,7 @@ class ExtendTests(unittest.TestCase):
             generate_image=lambda **options: self.calls.append(options)
             or SimpleNamespace(image=options["image_paths"][0]),
         )
-        pool = SimpleNamespace(is_loaded=lambda repo: True, get=lambda repo, load: model)
+        pool = SimpleNamespace(is_loaded=lambda repo, form="": True, get=lambda repo, load, *options: model)
         self.request = {
             "model": "a/edit", "seed": 1, "prompt": "Fill the margins.", "steps": 8, "width": 1344, "height": 768,
             "image": str(folder / "source.png"), "placement": [288, 0, 1056, 768], "output": str(folder / "wide.png"),
@@ -358,7 +399,7 @@ class UpscaleTests(unittest.TestCase):
             generate_image=lambda **options: calls.append(options)
             or SimpleNamespace(image=Image.new("RGB", (options["resolution"] * 3 // 2 - 2, options["resolution"]))),
         )
-        pool = SimpleNamespace(is_loaded=lambda repo: False, get=lambda repo, load: model)
+        pool = SimpleNamespace(is_loaded=lambda repo, form="": False, get=lambda repo, load, *options: model)
         request = {
             "model": "a/upscale", "seed": 3, "image": str(folder / "source.png"), "width": 608, "height": 416,
             "output": str(folder / "large.png"),
@@ -435,6 +476,12 @@ class ModelPoolTests(unittest.TestCase):
         self.assertEqual(
             [self.pool.is_loaded(repo) for repo in ["a/one", "a/two", "a/three"]], [True, False, True]
         )
+
+    def test_the_weights_a_form_loads_from_other_repositories_count_in_its_footprint(self):
+        self.pool.get("a/one", lambda path: object(), "guided", ("a/two",))
+        # Twice the room of one model: it does not fit beside another.
+        self.pool.get("a/three", lambda path: object())
+        self.assertEqual([self.pool.is_loaded("a/one", "guided"), self.pool.is_loaded("a/three")], [False, True])
 
     def test_the_forms_of_a_model_are_not_kept_together(self):
         self.pool.get("a/one", lambda path: object())

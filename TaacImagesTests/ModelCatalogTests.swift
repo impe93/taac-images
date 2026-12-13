@@ -28,9 +28,16 @@ struct ModelCatalogTests {
         #expect(catalog.generationModel(for: .photorealistic).descriptor.license.restriction == nil)
     }
 
-    @Test func imageModelsCoverGenerationEditingAndEnlarging() {
-        #expect(catalog.imageModels
-            == catalog.generationModels.map(\.descriptor) + [catalog.editModel.descriptor, catalog.upscaleModel])
+    @Test func imageModelsCoverGenerationGuidesEditingAndEnlarging() {
+        #expect(catalog.imageModels == catalog.generationModels.map(\.descriptor) + [
+            catalog.controlModel.descriptor, catalog.depthModel, catalog.editModel.descriptor, catalog.upscaleModel,
+        ])
+    }
+
+    @Test func theControlNetworkSteersThePhotorealisticModelAndTheDepthModelIsACoreMLPackage() {
+        #expect(catalog.generationModel(for: catalog.controlModel.style).family == "z-image-turbo")
+        #expect(catalog.controlModel.descriptor.files?.count == 1)
+        #expect(catalog.depthModel.files?.allSatisfy { $0.hasPrefix(ModelCatalog.depthPackage + "/") } == true)
     }
 
     @Test func theUpscaleModelIsTwoFilesOfALargerRepository() {

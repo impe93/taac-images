@@ -62,6 +62,13 @@ struct TimelineTests {
             == "Giving the image on the canvas more room in a wide shape — “The rest of the room”")
     }
 
+    @Test func aFollowedPictureSaysWhatIsKeptOfIt() {
+        #expect(AssistantAction.follow(prompt: "An astronaut", image: 1, keep: .pose).timelineText
+            == "Drawing a new image that keeps the pose of photo 1 — “An astronaut”")
+        #expect(AssistantAction.follow(prompt: "A Scandinavian room", image: 0, keep: .layout).timelineText
+            == "Drawing a new image that keeps the layout of the image on the canvas — “A Scandinavian room”")
+    }
+
     @Test func aFaceSwapNamesBothPhotos() {
         #expect(AssistantAction.swapFace(targetImage: 1, faceImage: 2).timelineText
             == "Replacing the face on photo 1 with the face from photo 2")

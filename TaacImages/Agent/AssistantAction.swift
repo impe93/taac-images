@@ -50,6 +50,24 @@ enum EditStrength: String, CaseIterable, Codable {
     var share: Double { self == .subtle ? 0.65 : 1 }
 }
 
+/// What a new image keeps of the picture it follows. The assistant picks it from the request.
+enum GuideKind: String, CaseIterable, Codable {
+    /// How the people in a photo stand and move: the position of their bodies, and nothing of their look.
+    case pose
+    /// The arrangement of the picture: the lines of a drawing, or where things are in a photo and how far away.
+    case layout
+
+    /// How strictly the image is held to its guide: the weight of the network that steers the drawing. A
+    /// skeleton tells nothing but where the limbs go; lines and depth, held as strictly, would also bring
+    /// the roughness of a sketch and the blur of a depth map into the image.
+    var strength: Double {
+        switch self {
+        case .pose: 0.9
+        case .layout: 0.75
+        }
+    }
+}
+
 struct PixelSize: Equatable, Codable {
     let width: Int
     let height: Int
@@ -138,6 +156,8 @@ enum AssistantAction: Equatable {
         quality: RenderQuality = .standard,
         count: Int = 1
     )
+    /// A new image drawn from `prompt` that keeps the pose or the layout of `image`.
+    case follow(prompt: String, image: Int, keep: GuideKind)
     /// With an `area`, the one the user marked on the image, only that area is repainted.
     case edit(instruction: String, target: String?, image: Int, strength: EditStrength = .full, area: MarkedArea? = nil)
     case swapFace(targetImage: Int, faceImage: Int)
@@ -164,6 +184,8 @@ extension AssistantAction {
         case .generate(_, _, _, .draft, _):
             "Here is a quick draft. Tell me when you like it and I will finish it."
         case .generate: "Here is your image."
+        case .follow(_, _, .pose): "Here is your new image, in the same pose as the picture."
+        case .follow(_, _, .layout): "Here is your new image, with the same layout as the picture."
         case .finish: "Here it is in high quality: the same image, enlarged."
         case .edit(_, _, _, _, .some): "Done: only the area you marked has changed."
         case .edit: "Done, the image is updated."
@@ -214,6 +236,16 @@ enum AssistantTools {
                     "count": ["type": "integer", "description": "Only when the user asks for several images at once: how many."],
                 ],
                 required: ["prompt", "style", "aspect_ratio", "quality"]
+            ),
+            function(
+                name: "follow_image",
+                description: "Create a new image that keeps the pose or the layout of a picture and takes everything else from the prompt.",
+                properties: [
+                    "image": ["type": "integer", "description": "The picture to follow: an upload number, or 0 for the canvas."],
+                    "keep": ["type": "string", "enum": .array(GuideKind.allCases.map { .string($0.rawValue) })],
+                    "prompt": ["type": "string", "description": "The full English prompt of the new image, written for the photorealistic model."],
+                ],
+                required: ["image", "keep", "prompt"]
             ),
             function(
                 name: "edit_image",
@@ -305,6 +337,13 @@ extension AssistantAction {
                 quality: arguments["quality"]?.string.flatMap(RenderQuality.init) ?? .standard,
                 count: min(max(arguments["count"]?.int ?? 1, 1), batchCount)
             )
+        case "follow_image":
+            guard let prompt = arguments["prompt"]?.string, !prompt.isEmpty else { return nil }
+            return .follow(
+                prompt: prompt,
+                image: arguments["image"]?.int ?? 0,
+                keep: arguments["keep"]?.string.flatMap(GuideKind.init) ?? .layout
+            )
         case "edit_image":
             guard let instruction = arguments["instruction"]?.string, !instruction.isEmpty else { return nil }
             let target = arguments["target"]?.string?.trimmingCharacters(in: .whitespaces)
@@ -348,6 +387,7 @@ extension AssistantAction {
     var toolName: String {
         switch self {
         case .generate: "generate_image"
+        case .follow: "follow_image"
         case .edit: "edit_image"
         case .swapFace: "swap_face"
         case .compose: "compose_images"
@@ -369,6 +409,8 @@ extension AssistantAction {
             ]
             if count > 1 { arguments["count"] = .number(Double(count)) }
             return .object(arguments)
+        case .follow(let prompt, let image, let keep):
+            return ["prompt": .string(prompt), "image": .number(Double(image)), "keep": .string(keep.rawValue)]
         case .edit(let instruction, let target, let image, let strength, let area):
             var arguments: [String: JSONValue] = [
                 "instruction": .string(instruction),

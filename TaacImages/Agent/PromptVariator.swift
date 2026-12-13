@@ -20,19 +20,11 @@ struct PromptVariator {
         let instructions = Self.instructions(for: catalog.generationModel(for: style))
         var prompts: [String] = []
         for _ in 0..<count {
-            let operation = ChatOperation(
-                model: model.id,
-                messages: [
-                    ChatOperation.Message(role: "system", content: instructions),
-                    ChatOperation.Message(role: "user", content: Self.brief(request: request, notes: notes, prompts: prompts)),
-                ],
-                tools: []
-            )
-            let take = (try await engine.run(operation).text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !take.isEmpty else {
-                throw EngineError(message: "The assistant did not write a prompt for every image. Try again.")
-            }
-            prompts.append(take)
+            prompts.append(try await engine.write(
+                Self.brief(request: request, notes: notes, prompts: prompts),
+                following: instructions,
+                using: model
+            ))
         }
         return prompts
     }

@@ -62,6 +62,7 @@ def main() -> None:
         "warm": chat.warm,
         "chat": chat.chat,
         "generate": images.generate,
+        "follow": images.follow,
         "edit": images.edit,
         "extend": images.extend,
         "upscale": images.upscale,

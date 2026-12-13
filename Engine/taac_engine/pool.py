@@ -21,7 +21,8 @@ class ModelPool:
     the machine's memory minus `RESERVE`, the least recently used models are released first.
 
     A repository can be loaded in more than one `form`: the language model with and without its image
-    input. The forms hold the same weights, so loading one releases the others.
+    input, the photorealistic model with and without the network that steers it. The forms hold the
+    same weights, so loading one releases the others.
     """
 
     def __init__(self, folder: Path):
@@ -37,21 +38,24 @@ class ModelPool:
     def is_loaded(self, repo: str, form: str = "") -> bool:
         return (repo, form) in self._loaded
 
-    def get(self, repo: str, load: Callable[[Path], object], form: str = ""):
-        """The loaded model for `repo` in `form`, loading it with `load(path)` on first use."""
+    def get(self, repo: str, load: Callable[[Path], object], form: str = "", also: tuple[str, ...] = ()):
+        """The loaded model for `repo` in `form`, loading it with `load(path)` on first use.
+
+        `also` names the other repositories whose weights the form loads, counted in its footprint.
+        """
         key = (repo, form)
         if key in self._loaded:
             self._loaded[key] = self._loaded.pop(key)  # now the most recently used
             return self._loaded[key][0]
 
-        path = self.path(repo)
-        size = int(FOOTPRINT * sum(file.stat().st_size for file in path.rglob("*") if file.is_file()))
+        on_disk = sum(file.stat().st_size for name in (repo, *also) for file in self.path(name).rglob("*") if file.is_file())
+        size = int(FOOTPRINT * on_disk)
         for other in [loaded for loaded in self._loaded if loaded[0] == repo]:
             self._release(other)
         while self._loaded and size + sum(used for _, used in self._loaded.values()) > self._budget:
             self._release(next(iter(self._loaded)))
 
-        model = load(path)
+        model = load(self.path(repo))
         self._loaded[key] = (model, size)
         return model
 

@@ -56,6 +56,30 @@ struct GenerateOperation: EngineOperation, Equatable {
     let output: String
 }
 
+/// Text-to-image that follows `guide`: a picture the app drew of what the new image keeps of another one,
+/// the skeleton of a pose, the lines of a drawing or the depth of a photo, light on black.
+struct FollowOperation: EngineOperation, Equatable {
+    static let name = "follow"
+    /// The generation model that draws the image.
+    let model: String
+    /// The control network that holds the drawing to the guide.
+    let controlNet: String
+    let prompt: String
+    /// Absolute path of the guide, `width` by `height`.
+    let guide: String
+    /// How strictly the drawing is held to the guide, from 0 to 1.
+    let strength: Double
+    let width: Int
+    let height: Int
+    let steps: Int
+    let seed: Int
+    let output: String
+
+    private enum CodingKeys: String, CodingKey {
+        case model, controlNet = "control_net", prompt, guide, strength, width, height, steps, seed, output
+    }
+}
+
 /// Instruction-based edit of `images[0]`, with further images as references.
 struct EditOperation: EngineOperation, Equatable {
     static let name = "edit"
@@ -163,6 +187,24 @@ protocol Engine: AnyObject {
 extension Engine {
     func run(_ operation: some EngineOperation) async throws -> EngineResult {
         try await run(operation, onProgress: { _ in })
+    }
+
+    /// What the language model writes for `brief` under `instructions`, with no tool to call: a prompt the app
+    /// asked it for.
+    func write(_ brief: String, following instructions: String, using model: LanguageModel) async throws -> String {
+        let operation = ChatOperation(
+            model: model.id,
+            messages: [
+                ChatOperation.Message(role: "system", content: instructions),
+                ChatOperation.Message(role: "user", content: brief),
+            ],
+            tools: []
+        )
+        let text = (try await run(operation).text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            throw EngineError(message: "The assistant did not write the prompt of the image. Try again.")
+        }
+        return text
     }
 }
 

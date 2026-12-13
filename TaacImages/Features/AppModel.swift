@@ -30,12 +30,14 @@ final class AppModel {
     }
 
     private let engine: Engine
+    private let drawGuide: GuideDrawer
     private let defaults: UserDefaults
     private static let languageModelKey = "languageModelID"
 
     init(
         catalog: ModelCatalog = .standard,
         engine: Engine,
+        drawGuide: @escaping GuideDrawer,
         store: ConversationStore,
         library: ModelLibrary,
         system: SystemProfile = .current,
@@ -43,6 +45,7 @@ final class AppModel {
     ) {
         self.catalog = catalog
         self.engine = engine
+        self.drawGuide = drawGuide
         self.store = store
         self.library = library
         self.system = system
@@ -56,9 +59,13 @@ final class AppModel {
         let models = support.appending(path: "Models")
         let engine = EngineProcess(modelsFolder: models)
         let catalog = ModelCatalog.standard
+        let guides = GuideMaker(
+            depthPackage: ModelLibrary.folder(for: catalog.depthModel.id, in: models).appending(path: ModelCatalog.depthPackage)
+        )
         return AppModel(
             catalog: catalog,
             engine: engine,
+            drawGuide: { try await guides.draw($0, of: $1, size: $2, to: $3) },
             store: ConversationStore(root: support.appending(path: "Conversations")),
             library: ModelLibrary(
                 folder: models,
@@ -205,6 +212,18 @@ final class AppModel {
                         try await render(action, in: conversation, onProgress: report)
                     }
 
+                case .follow(let notes, let image, let keep):
+                    // Written while looking at the picture, the notes tell what changes in it: the image model,
+                    // which never sees the picture, needs the finished image described.
+                    timeline.begin("Describing the new image")
+                    activity = EngineProgress(stage: .thinking, fraction: nil)
+                    let prompt = try await DescriptionWriter(engine: engine, catalog: catalog)
+                        .description(of: notes, request: text, using: languageModel)
+                    timeline.end(.done)
+                    let followed = AssistantAction.follow(prompt: prompt, image: image, keep: keep)
+                    timeline.begin(followed.timelineText)
+                    try await render(followed, in: conversation, onProgress: report)
+
                 case .generate(let notes, let style, _, _, let count) where count > 1:
                     // Every image gets a prompt of its own, written before anything is drawn: the language
                     // model and the image model do not trade places in memory between one image and the next.
@@ -291,6 +310,12 @@ final class AppModel {
         activity = EngineProgress(stage: .loading, fraction: nil)
         switch plan.step {
         case .generate(let operation): return try await engine.run(operation, onProgress: onProgress)
+        case .follow(let operation, let picture, let keep):
+            // The guide is only the network's input: it goes once the image is drawn.
+            let guide = URL(filePath: operation.guide)
+            defer { try? FileManager.default.removeItem(at: guide) }
+            try await drawGuide(keep, picture, plan.size, guide)
+            return try await engine.run(operation, onProgress: onProgress)
         case .edit(let operation): return try await engine.run(operation, onProgress: onProgress)
         case .extend(let operation): return try await engine.run(operation, onProgress: onProgress)
         case .upscale(let operation): return try await engine.run(operation, onProgress: onProgress)

@@ -27,6 +27,8 @@ struct AppModelTests {
             "lmstudio-community/gemma-4-12B-it-MLX-4bit",
             "mflux-community/z-image-turbo-mflux-q8",
             "mflux-community/anima-turbo-mflux-q8",
+            "alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1",
+            "apple/coreml-depth-anything-v2-small",
             "mflux-community/qwen-image-2-1-turbo-mflux-q6",
             "numz/SeedVR2_comfyUI",
         ])
@@ -147,6 +149,68 @@ struct AppModelTests {
         let conversation = try #require(model.store.selected)
         #expect(conversation.versions.first?.size == PixelSize(width: 1344, height: 768))
         #expect(conversation.messages.last?.text == AssistantAction.extend(scene: "", aspectRatio: nil, side: nil).confirmation)
+    }
+
+    @Test func aPictureToFollowBecomesAGuideBeforeTheImageIsDrawn() async throws {
+        let engine = FakeEngine()
+        engine.script = [
+            Fixture.names(title: "Astronaut", summary: "An astronaut in a friend's pose"),
+            Fixture.toolCall("follow_image", ["prompt": "The man is replaced by an astronaut.", "image": .number(1), "keep": "pose"]),
+            EngineResult(text: "An astronaut leaping above the moon."),
+        ]
+        let guides = FakeGuides()
+        let model = Fixture.appModel(
+            engine: engine,
+            guides: guides,
+            installed: catalog.imageModels + catalog.languageModels.map(\.descriptor)
+        )
+        model.languageModelID = model.recommendedLanguageModel.id
+        model.attach([Fixture.image(width: 640, height: 480, in: Fixture.folder())])
+
+        await model.send("Same pose, but an astronaut on the moon")
+        let conversation = try #require(model.store.selected)
+        let upload = try #require(conversation.attachments.first)
+        let operation = try #require(engine.operations(of: FollowOperation.self).first)
+        let drawn = try #require(guides.drawn.first)
+        #expect(drawn.keep == .pose)
+        #expect(drawn.picture == model.store.folder(for: conversation.id).appending(path: upload.fileName))
+        #expect(drawn.size == PixelSize(width: 1184, height: 896))
+        #expect(drawn.output.path == operation.guide)
+        #expect((operation.width, operation.height) == (1184, 896))
+        // The guide is only the network's input: nothing of it stays in the conversation.
+        #expect(!FileManager.default.fileExists(atPath: operation.guide))
+        // The image is drawn from the notes rewritten as the finished image, and replays from them.
+        let rewrite = try #require(engine.operations(of: ChatOperation.self).last)
+        #expect(rewrite.tools.isEmpty)
+        #expect(rewrite.messages.last?.content.hasSuffix("The assistant's notes: The man is replaced by an astronaut.") == true)
+        #expect(operation.prompt == "An astronaut leaping above the moon.")
+        #expect(conversation.versions.first?.action == .follow(prompt: "An astronaut leaping above the moon.", image: 1, keep: .pose))
+        #expect(model.store.selected?.messages.last?.steps.map(\.text).contains("Describing the new image") == true)
+        #expect(conversation.messages.last?.text == AssistantAction.follow(prompt: "", image: 1, keep: .pose).confirmation)
+    }
+
+    @Test func aPictureWithoutAPoseToTakeIsExplainedInTheChat() async throws {
+        let engine = FakeEngine()
+        engine.script = [
+            Fixture.names(title: "Dancer", summary: "A dancer"),
+            Fixture.toolCall("follow_image", ["prompt": "A dancer", "image": .number(1), "keep": "pose"]),
+            EngineResult(text: "A dancer on a stage."),
+        ]
+        let guides = FakeGuides()
+        guides.error = GuideError.noPerson
+        let model = Fixture.appModel(
+            engine: engine,
+            guides: guides,
+            installed: catalog.imageModels + catalog.languageModels.map(\.descriptor)
+        )
+        model.languageModelID = model.recommendedLanguageModel.id
+        model.attach([Fixture.image(width: 640, height: 480, in: Fixture.folder())])
+
+        await model.send("Same pose, but a dancer")
+        let conversation = try #require(model.store.selected)
+        #expect(engine.operations(of: FollowOperation.self).isEmpty)
+        #expect(conversation.versions.isEmpty)
+        #expect(conversation.messages.last?.text == GuideError.noPerson.errorDescription)
     }
 
     @Test func attachedPhotosGoOutWithTheMessageAndAreEdited() async throws {

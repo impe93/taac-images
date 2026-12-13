@@ -98,6 +98,47 @@ struct PipelinePlannerTests {
         #expect(operation.prompt == prompt)
     }
 
+    @Test func aFollowedPictureIsDrawnByThePhotorealisticModelSteeredByTheControlNetwork() throws {
+        let plan = try plan(.follow(prompt: "An astronaut on the moon", image: 1, keep: .pose), for: conversation(uploads: 1))
+        #expect(plan.step == .follow(
+            FollowOperation(
+                model: "mflux-community/z-image-turbo-mflux-q8",
+                controlNet: "alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1",
+                prompt: "An astronaut on the moon",
+                guide: "/conversation/next.guide.png",
+                strength: GuideKind.pose.strength,
+                width: 896,
+                height: 1152,
+                steps: 8,
+                seed: 7,
+                output: "/conversation/next.png"
+            ),
+            picture: URL(filePath: "/conversation/upload-1.png"),
+            keep: .pose
+        ))
+        #expect(plan.description == "An astronaut on the moon")
+        #expect(plan.inputFiles == ["upload-1.png"])
+    }
+
+    @Test func aFollowedImageTakesTheShapeOfItsPicture() throws {
+        // The guide lines up with the new image only when both have the shape of the picture.
+        let plan = try plan(
+            .follow(prompt: "A Scandinavian living room", image: 0, keep: .layout),
+            for: conversation(),
+            imageSize: PixelSize(width: 2048, height: 1365)
+        )
+        #expect(plan.size == PixelSize(width: 1248, height: 832))
+        guard case .follow(let operation, let picture, _) = plan.step else { throw PipelineError.noImageToEdit }
+        #expect(operation.strength == GuideKind.layout.strength)
+        #expect(picture == URL(filePath: "/conversation/canvas.png"))
+    }
+
+    @Test func followingNeedsAPicture() {
+        #expect(throws: PipelineError.unknownImage(2)) {
+            try plan(.follow(prompt: "A castle", image: 2, keep: .layout), for: conversation(uploads: 1))
+        }
+    }
+
     @Test func localEditRepaintsOnlyTheTargetOfTheCanvas() throws {
         let plan = try plan(.edit(instruction: "Make the sweater red.", target: "the sweater", image: 0), for: conversation())
         let operation = try edit(plan)
@@ -358,6 +399,25 @@ struct PipelinePlannerTests {
         #expect(operation.prompt == "The person from image 1 in the pose of image 2.")
         #expect(operation.maskTarget == nil)
         #expect(plan.size == PixelSize(width: 1344, height: 768))
+    }
+
+    @Test func aFollowedVersionReplaysTheSamePictureAndShape() throws {
+        let version = ImageVersion(
+            fileName: "astronaut.png",
+            description: "An astronaut on the moon",
+            prompt: "An astronaut on the moon",
+            seed: 3,
+            size: PixelSize(width: 896, height: 1152),
+            inputFiles: ["upload-1.png"],
+            action: .follow(prompt: "An astronaut on the moon", image: 1, keep: .pose)
+        )
+        let plan = try variantPlan(version, imageSize: PixelSize(width: 640, height: 480))
+        guard case .follow(let operation, let picture, let keep) = plan.step else { throw PipelineError.noImageToEdit }
+        #expect(picture == URL(filePath: "/conversation/upload-1.png"))
+        #expect(keep == .pose)
+        #expect((operation.width, operation.height, operation.seed) == (896, 1152, 9))
+        #expect(operation.prompt == "An astronaut on the moon")
+        #expect(plan.inputFiles == ["upload-1.png"])
     }
 
     @Test func aVersionWithoutAnActionHasNoTakesToDraw() {

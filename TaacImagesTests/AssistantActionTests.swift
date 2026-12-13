@@ -38,6 +38,20 @@ struct AssistantActionTests {
         #expect(action("generate_image", ["prompt": "", "style": "photorealistic"]) == nil)
     }
 
+    @Test func decodesFollowingAPicture() {
+        let decoded = action("follow_image", ["prompt": "An astronaut on the moon", "image": .number(1), "keep": "pose"])
+        #expect(decoded == .follow(prompt: "An astronaut on the moon", image: 1, keep: .pose))
+        // What to keep is required; a value the app does not know keeps the arrangement of the picture.
+        let unknown = action("follow_image", ["prompt": "A castle", "image": .number(2), "keep": "outlines"])
+        #expect(unknown == .follow(prompt: "A castle", image: 2, keep: .layout))
+        #expect(action("follow_image", ["prompt": "", "image": .number(1), "keep": "pose"]) == nil)
+    }
+
+    @Test func aPoseIsHeldMoreStrictlyThanALayout() {
+        #expect(GuideKind.pose.strength > GuideKind.layout.strength)
+        #expect(GuideKind.allCases.allSatisfy { $0.strength > 0 && $0.strength <= 1 })
+    }
+
     @Test func decodesLocalEdit() {
         let decoded = action("edit_image", ["instruction": "Make it red.", "target": " the sweater ", "image": .number(0)])
         #expect(decoded == .edit(instruction: "Make it red.", target: "the sweater", image: 0))
@@ -174,6 +188,8 @@ struct AssistantActionTests {
             .extend(scene: "More of the sky.", aspectRatio: nil, side: .top),
             .extend(scene: "The rest of the room.", aspectRatio: .wide, side: nil),
             .swapFace(targetImage: 0, faceImage: 1),
+            .follow(prompt: "An astronaut on the moon", image: 1, keep: .pose),
+            .follow(prompt: "A Scandinavian living room", image: 0, keep: .layout),
             .compose(instruction: "The person from image 2 in the pose of image 0.", images: [2, 0], aspectRatio: .wide),
             .compose(instruction: "No shape asked for.", images: [1], aspectRatio: nil),
             .moreLikeThis(count: AssistantAction.batchCount),
@@ -214,7 +230,7 @@ struct AssistantActionTests {
         let styles = tools[0]["function"]?["parameters"]?["properties"]?["style"]?["enum"]?.array
         #expect(styles == ["photorealistic", "illustration"])
         #expect(tools.compactMap { $0["function"]?["name"]?.string } == [
-            "generate_image", "edit_image", "swap_face", "compose_images", "extend_image", "more_like_this", "finish_image",
+            "generate_image", "follow_image", "edit_image", "swap_face", "compose_images", "extend_image", "more_like_this", "finish_image",
         ])
     }
 
@@ -227,8 +243,10 @@ struct AssistantActionTests {
     @Test func whatUsuallyStaysAsItIsNeedNotBeWritten() {
         let tools = AssistantTools.definitions(styles: ImageStyle.allCases)
         #expect(tools[0]["function"]?["parameters"]?["required"]?.array == ["prompt", "style", "aspect_ratio", "quality"])
-        #expect(tools[1]["function"]?["parameters"]?["required"]?.array == ["instruction", "image"])
-        #expect(tools[1]["function"]?["parameters"]?["properties"]?["subtle"]?["type"] == "boolean")
+        #expect(tools[1]["function"]?["parameters"]?["required"]?.array == ["image", "keep", "prompt"])
+        #expect(tools[1]["function"]?["parameters"]?["properties"]?["keep"]?["enum"]?.array == ["pose", "layout"])
+        #expect(tools[2]["function"]?["parameters"]?["required"]?.array == ["instruction", "image"])
+        #expect(tools[2]["function"]?["parameters"]?["properties"]?["subtle"]?["type"] == "boolean")
     }
 
     @Test func everyShapeIsAboutOneMegapixelInMultiplesOf32() {
