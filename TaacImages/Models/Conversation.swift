@@ -67,10 +67,12 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var steps: [TimelineStep] = []
     /// The batch of alternative takes drawn for this message, shown as a grid to choose from.
     var variantBatch: VariantBatch?
+    /// The area the user marked on the canvas for this message: what "this" and "here" point at.
+    var mark: CanvasMark?
 }
 
 extension ChatMessage {
-    /// Messages stored before attachments, steps and batches existed decode with them missing.
+    /// Messages stored before attachments, steps, batches and marks existed decode with them missing.
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         id = try fields.decode(UUID.self, forKey: .id)
@@ -79,7 +81,15 @@ extension ChatMessage {
         attachments = try fields.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
         steps = try fields.decodeIfPresent([TimelineStep].self, forKey: .steps) ?? []
         variantBatch = try fields.decodeIfPresent(VariantBatch.self, forKey: .variantBatch)
+        mark = try fields.decodeIfPresent(CanvasMark.self, forKey: .mark)
     }
+}
+
+/// An area the user marked on the image on the canvas, sent with their message.
+struct CanvasMark: Codable, Equatable {
+    /// The image file the area was marked on.
+    let fileName: String
+    let area: MarkedArea
 }
 
 /// A batch of alternative takes of one image, drawn in a single turn and offered as a grid.

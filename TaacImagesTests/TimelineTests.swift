@@ -52,6 +52,16 @@ struct TimelineTests {
             == "Editing photo 1 — “Make the sky pink”")
     }
 
+    @Test func aMarkedEditAndAnExtensionSayWhatTheyWorkOn() {
+        let area = MarkedArea(left: 0, top: 0, right: 0.5, bottom: 0.5)
+        #expect(AssistantAction.edit(instruction: "Remove the lamp", target: nil, image: 0, area: area).timelineText
+            == "Editing the marked area of the image on the canvas — “Remove the lamp”")
+        #expect(AssistantAction.extend(scene: "More sky", aspectRatio: nil, side: .top).timelineText
+            == "Giving the image on the canvas more room, with more at the top — “More sky”")
+        #expect(AssistantAction.extend(scene: "The rest of the room", aspectRatio: .wide, side: nil).timelineText
+            == "Giving the image on the canvas more room in a wide shape — “The rest of the room”")
+    }
+
     @Test func aFaceSwapNamesBothPhotos() {
         #expect(AssistantAction.swapFace(targetImage: 1, faceImage: 2).timelineText
             == "Replacing the face on photo 1 with the face from photo 2")

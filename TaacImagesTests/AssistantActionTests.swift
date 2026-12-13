@@ -137,6 +137,27 @@ struct AssistantActionTests {
         #expect(AssistantAction.finish.confirmation == "Here it is in high quality: the same image, enlarged.")
     }
 
+    @Test func decodesAnExtension() {
+        let decoded = action("extend_image", ["scene": "More cloudy sky.", "aspect_ratio": "16:9", "side": "top"])
+        #expect(decoded == .extend(scene: "More cloudy sky.", aspectRatio: .wide, side: .top))
+        // "all" grows every side; an unknown shape or side is left out rather than refused.
+        let all = action("extend_image", ["scene": "More of the beach.", "side": "all"])
+        #expect(all == .extend(scene: "More of the beach.", aspectRatio: nil, side: nil))
+        let unknown = action("extend_image", ["scene": "More of the beach.", "aspect_ratio": "5:4", "side": "everywhere"])
+        #expect(unknown == .extend(scene: "More of the beach.", aspectRatio: nil, side: nil))
+    }
+
+    @Test func theMarkedAreaConfinesAnEditAndNothingElse() {
+        let area = MarkedArea(left: 0.1, top: 0.2, right: 0.5, bottom: 0.6)
+        let edit = AssistantAction.edit(instruction: "Remove the lamp.", target: "the lamp", image: 0, strength: .subtle)
+        // The mark replaces the target the language model named: it is where the user pointed.
+        #expect(edit.confined(to: area)
+            == .edit(instruction: "Remove the lamp.", target: nil, image: 0, strength: .subtle, area: area))
+        #expect(edit.confined(to: nil) == edit)
+        let generation = AssistantAction.generate(prompt: "A lamp", style: .photorealistic, aspectRatio: .square)
+        #expect(generation.confined(to: area) == generation)
+    }
+
     @Test func aStoredBatchKeepsItsCount() {
         #expect(action("more_like_this", ["count": .number(6)]) == .moreLikeThis(count: 6))
     }
@@ -149,6 +170,9 @@ struct AssistantActionTests {
             .edit(instruction: "Make it red.", target: "the sweater", image: 1),
             .edit(instruction: "Make it night.", target: nil, image: 0),
             .edit(instruction: "Add snow.", target: nil, image: 0, strength: .subtle),
+            .edit(instruction: "Remove the lamp.", target: nil, image: 0, area: MarkedArea(left: 0.5, top: 0, right: 0.75, bottom: 0.625)),
+            .extend(scene: "More of the sky.", aspectRatio: nil, side: .top),
+            .extend(scene: "The rest of the room.", aspectRatio: .wide, side: nil),
             .swapFace(targetImage: 0, faceImage: 1),
             .compose(instruction: "The person from image 2 in the pose of image 0.", images: [2, 0], aspectRatio: .wide),
             .compose(instruction: "No shape asked for.", images: [1], aspectRatio: nil),
@@ -190,7 +214,7 @@ struct AssistantActionTests {
         let styles = tools[0]["function"]?["parameters"]?["properties"]?["style"]?["enum"]?.array
         #expect(styles == ["photorealistic", "illustration"])
         #expect(tools.compactMap { $0["function"]?["name"]?.string } == [
-            "generate_image", "edit_image", "swap_face", "compose_images", "more_like_this", "finish_image",
+            "generate_image", "edit_image", "swap_face", "compose_images", "extend_image", "more_like_this", "finish_image",
         ])
     }
 

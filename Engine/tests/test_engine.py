@@ -26,7 +26,7 @@ from taac_engine.chat import marked_strings, no_media_marks, no_reasoning, split
 from taac_engine import images
 from taac_engine.images import _keep_untouched
 from taac_engine.pool import ModelPool
-from taac_engine.vision import with_image_parts
+from taac_engine.vision import OUTLINE, with_image_parts
 
 
 class FakeTokenizer:
@@ -178,6 +178,20 @@ class ImagePartsTests(unittest.TestCase):
         ])
         self.assertEqual(photos, ["/one.png", "/two.png"])
 
+    def test_a_marked_area_is_shown_outlined(self):
+        path = Path(tempfile.mkdtemp()) / "room.png"
+        Image.new("RGB", (400, 200), "white").save(path)
+        _, photos = with_image_parts([
+            {"role": "user", "content": "Remove this", "images": [
+                {"label": "image 0 with the marked area", "path": str(path), "area": [0.25, 0.5, 0.75, 1.0]},
+            ]},
+        ])
+        outlined = np.asarray(photos[0])
+        red = tuple(np.asarray(Image.new("RGB", (1, 1), OUTLINE))[0, 0])
+        self.assertEqual(tuple(outlined[100, 100]), red, "the outline runs along the area's left edge")
+        self.assertEqual(tuple(outlined[150, 200]), (255, 255, 255), "inside, the photo is as it was")
+        self.assertEqual(tuple(outlined[50, 50]), (255, 255, 255), "outside, the photo is as it was")
+
 
 class KeepUntouchedTests(unittest.TestCase):
     def setUp(self):
@@ -250,6 +264,86 @@ class EditTests(unittest.TestCase):
             self.verification = {"verified": verified, "retries": retries}
             self.assertEqual(self.edit(verify=True)["check"], check)
         self.assertEqual((self.calls[-1]["verify"], self.calls[-1]["verify_retries"]), (True, 1))
+
+
+class MarkedEditTests(unittest.TestCase):
+    """An edit of a marked area, with the edit model replaced by one that turns its whole drawing white."""
+
+    def setUp(self):
+        folder = Path(tempfile.mkdtemp())
+        random = np.random.default_rng(0)
+        # Larger than the model draws: the area must go back into it at its own size.
+        self.source = random.integers(60, 200, (1536, 2048, 3), dtype=np.uint8)
+        Image.fromarray(self.source).save(folder / "source.png")
+        self.calls = []
+        model = SimpleNamespace(
+            progress=SimpleNamespace(report=None),
+            generate_image=lambda **options: self.calls.append(options)
+            or SimpleNamespace(image=Image.new("RGB", (options["width"], options["height"]), "white")),
+        )
+        pool = SimpleNamespace(is_loaded=lambda repo: True, get=lambda repo, load: model)
+        request = {
+            "model": "a/edit", "seed": 1, "prompt": "Remove the lamp.", "steps": 8, "width": 2048, "height": 1536,
+            "images": [str(folder / "source.png")], "area": [0.5, 0.25, 0.75, 0.75], "output": str(folder / "edited.png"),
+        }
+        report = SimpleNamespace(progress=lambda stage, fraction=None: None)
+        self.result = np.asarray(Image.open(images.edit(request, report, pool)["path"]))
+
+    def test_the_model_draws_at_its_own_size_with_the_area_as_its_mask(self):
+        call = self.calls[0]
+        self.assertEqual((call["width"], call["height"]), (1184, 896))
+        self.assertIsNone(call["auto_mask"])
+        mask = np.asarray(call["mask_image"])
+        self.assertEqual(mask.shape, (896, 1184))
+        self.assertEqual((mask[448, 740], mask[100, 100]), (255, 0))
+
+    def test_only_the_area_changes_and_the_image_keeps_its_size(self):
+        self.assertEqual(self.result.shape, self.source.shape)
+        self.assertTrue((self.result[768, 1280] == 255).all(), "inside the area, the new drawing")
+        outside = np.ones(self.source.shape[:2], bool)
+        outside[300:1250, 950:1600] = False  # the area, with its margin and its soft edge
+        self.assertTrue((self.result[outside] == self.source[outside]).all(), "outside, the source exactly")
+
+
+class ExtendTests(unittest.TestCase):
+    """The extend request, with the edit model replaced by one that hands back what it was shown."""
+
+    def setUp(self):
+        folder = Path(tempfile.mkdtemp())
+        self.source = np.full((1024, 1024, 3), 90, np.uint8)
+        Image.fromarray(self.source).save(folder / "source.png")
+        self.calls = []
+        model = SimpleNamespace(
+            progress=SimpleNamespace(report=None),
+            generate_image=lambda **options: self.calls.append(options)
+            or SimpleNamespace(image=options["image_paths"][0]),
+        )
+        pool = SimpleNamespace(is_loaded=lambda repo: True, get=lambda repo, load: model)
+        self.request = {
+            "model": "a/edit", "seed": 1, "prompt": "Fill the margins.", "steps": 8, "width": 1344, "height": 768,
+            "image": str(folder / "source.png"), "placement": [288, 0, 1056, 768], "output": str(folder / "wide.png"),
+        }
+        report = SimpleNamespace(progress=lambda stage, fraction=None: None)
+        self.result = np.asarray(Image.open(images.extend(self.request, report, pool)["path"]))
+
+    def test_the_image_sits_where_it_was_placed_and_the_new_space_is_empty(self):
+        call = self.calls[0]
+        self.assertEqual((call["width"], call["height"]), (1344, 768))
+        self.assertEqual(self.result.shape, (768, 1344, 3))
+        self.assertTrue((self.result[:, 300:1044] == 90).all(), "the image, scaled to its place")
+        self.assertTrue((self.result[:, :280] == 255).all(), "the new space on the left")
+        self.assertTrue((self.result[:, 1064:] == 255).all(), "the new space on the right")
+
+    def test_only_the_new_space_and_a_thin_band_along_it_are_drawn(self):
+        mask = np.asarray(self.calls[0]["mask_image"])
+        self.assertEqual(mask.shape, (768, 1344))
+        self.assertTrue((mask[:, :280] == 255).all())
+        self.assertTrue((mask[:, 1064:] == 255).all())
+        # The image is kept, short of the band where it meets the new space: there it blends in.
+        self.assertTrue((mask[:, 420:924] == 0).all())
+        self.assertTrue(0 < mask[384, 320] < 255)
+        # Its top and bottom touch the canvas's edges: nothing is drawn there.
+        self.assertEqual((mask[0, 672], mask[767, 672]), (0, 0))
 
 
 class UpscaleTests(unittest.TestCase):

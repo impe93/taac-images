@@ -18,6 +18,12 @@ final class AppModel {
     private(set) var timeline = TurnTimeline()
     /// Photos the user attached to the message being written.
     var draftImages: [URL] = []
+    /// Whether the user is marking an area on the canvas. Turning it off drops the mark.
+    var isMarking = false {
+        didSet { if !isMarking { draftMark = nil } }
+    }
+    /// The area the user marked on the canvas for the message being written.
+    var draftMark: MarkedArea?
     /// The language model that runs the chat; chosen during onboarding, changeable in Settings.
     var languageModelID: String? {
         didSet { defaults.set(languageModelID, forKey: Self.languageModelKey) }
@@ -141,7 +147,9 @@ final class AppModel {
         guard !isBusy, let languageModel else { return }
         let id = (store.selected ?? store.create()).id
         let images = draftImages
+        let mark = draftMark.flatMap { area in store.selected?.canvasFileName.map { CanvasMark(fileName: $0, area: area) } }
         draftImages = []
+        isMarking = false
         workingOn = id
         activity = EngineProgress(stage: .thinking, fraction: nil)
         timeline.reset()
@@ -153,7 +161,7 @@ final class AppModel {
 
         do {
             let attachments = try images.map { try store.importImage(at: $0, into: id) }
-            store.update(id) { $0.messages.append(ChatMessage(role: .user, text: text, attachments: attachments)) }
+            store.update(id) { $0.messages.append(ChatMessage(role: .user, text: text, attachments: attachments, mark: mark)) }
             guard let conversation = store.selected else { return }
 
             // The conversation is named from its first message before the assistant processes it.
@@ -174,8 +182,9 @@ final class AppModel {
                 let steps = timeline.steps
                 store.update(id) { $0.messages.append(ChatMessage(role: .assistant, text: reply, steps: steps)) }
 
-            case .act(let action):
+            case .act(let decided):
                 timeline.end(.done)
+                let action = decided.confined(to: mark?.area)
                 var batch: VariantBatch?
                 // What the assistant says when the turn did not go the way its usual confirmation tells.
                 var note: String?
@@ -283,6 +292,7 @@ final class AppModel {
         switch plan.step {
         case .generate(let operation): return try await engine.run(operation, onProgress: onProgress)
         case .edit(let operation): return try await engine.run(operation, onProgress: onProgress)
+        case .extend(let operation): return try await engine.run(operation, onProgress: onProgress)
         case .upscale(let operation): return try await engine.run(operation, onProgress: onProgress)
         }
     }

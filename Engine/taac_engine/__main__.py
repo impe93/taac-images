@@ -63,6 +63,7 @@ def main() -> None:
         "chat": chat.chat,
         "generate": images.generate,
         "edit": images.edit,
+        "extend": images.extend,
         "upscale": images.upscale,
     }
 

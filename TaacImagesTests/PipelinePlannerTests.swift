@@ -109,6 +109,53 @@ struct PipelinePlannerTests {
         #expect(plan.description == "A woman in a cafe. Then edited: Make the sweater red.")
     }
 
+    @Test func aMarkedEditRepaintsOnlyTheAreaAndKeepsTheImageSize() throws {
+        let area = MarkedArea(left: 0.6, top: 0, right: 0.8, bottom: 0.66)
+        // An enlarged image: the area is put back into it at its own size, not the model's.
+        let plan = try plan(
+            .edit(instruction: "Remove the lamp.", target: nil, image: 0, area: area),
+            for: conversation(),
+            imageSize: PixelSize(width: 2048, height: 2048)
+        )
+        let operation = try edit(plan)
+        #expect(operation.area == area.edges)
+        #expect(operation.maskTarget == nil)
+        #expect(operation.verify)
+        #expect((operation.width, operation.height) == (2048, 2048))
+        #expect(plan.size == PixelSize(width: 2048, height: 2048))
+    }
+
+    @Test func anExtensionDrawsTheCanvasAroundTheImage() throws {
+        let plan = try plan(
+            .extend(scene: "More of the cloudy sky.", aspectRatio: .wide, side: nil),
+            for: conversation(),
+            imageSize: PixelSize(width: 1024, height: 1024)
+        )
+        #expect(plan.step == .extend(ExtendOperation(
+            model: catalog.editModel.descriptor.id,
+            prompt: PipelinePlanner.extendPrompt("More of the cloudy sky."),
+            image: "/conversation/canvas.png",
+            width: 1344,
+            height: 768,
+            placement: [288, 0, 1056, 768],
+            steps: catalog.editModel.steps,
+            seed: 7,
+            output: "/conversation/next.png"
+        )))
+        #expect(plan.size == PixelSize(width: 1344, height: 768))
+        #expect(plan.inputFiles == ["canvas.png"])
+        #expect(plan.prompt == "More of the cloudy sky.")
+        #expect(plan.description == "A woman in a cafe. Then given more room around it: More of the cloudy sky.")
+        #expect(PipelinePlanner.extendPrompt("more sky.").contains("beyond its edges: more sky. Match the light"))
+        #expect(PipelinePlanner.extendPrompt("").contains("beyond its edges. Match the light"))
+    }
+
+    @Test func anExtensionNeedsAnImage() {
+        #expect(throws: PipelineError.noImageToEdit) {
+            try plan(.extend(scene: "More sky.", aspectRatio: nil, side: .top), for: Conversation())
+        }
+    }
+
     @Test func aSubtleEditRunsOnlyPartOfTheSchedule() throws {
         let subtle = try plan(.edit(instruction: "Add snow.", target: nil, image: 0, strength: .subtle), for: conversation())
         #expect(try edit(subtle).strength == EditStrength.subtle.share)
@@ -318,6 +365,33 @@ struct PipelinePlannerTests {
         #expect(throws: PipelineError.noRepeatableAction) {
             try variantPlan(version)
         }
+    }
+
+    @Test func aMarkedEditOrAnExtensionReplaysTheSameWork() throws {
+        let area = MarkedArea(left: 0.6, top: 0, right: 0.8, bottom: 0.66)
+        let marked = ImageVersion(
+            fileName: "image.png", description: "A room. Then edited: Remove the lamp.",
+            prompt: "Remove the lamp.", seed: 3, size: PixelSize(width: 2048, height: 2048), inputFiles: ["canvas.png"],
+            action: .edit(instruction: "Remove the lamp.", target: nil, image: 0, area: area)
+        )
+        let replay = try edit(variantPlan(marked))
+        #expect(replay.area == area.edges)
+        #expect((replay.width, replay.height) == (2048, 2048))
+
+        let extended = ImageVersion(
+            fileName: "image.png", description: "A room. Then given more room around it: More sky.",
+            prompt: "More sky.", seed: 3, size: PixelSize(width: 1056, height: 992), inputFiles: ["canvas.png"],
+            action: .extend(scene: "More sky.", aspectRatio: nil, side: .top)
+        )
+        let plan = try variantPlan(extended, imageSize: PixelSize(width: 1248, height: 832))
+        guard case .extend(let operation) = plan.step else {
+            Issue.record("Expected an extension")
+            return
+        }
+        #expect(operation.image == "/conversation/canvas.png")
+        #expect(operation.placement == [0, 283, 1056, 992])
+        #expect(operation.seed == 9)
+        #expect(plan.description == extended.description)
     }
 
     @Test func aReplayWithoutItsInputFilesCannotRun() {

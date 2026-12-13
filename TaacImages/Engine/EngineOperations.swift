@@ -38,6 +38,8 @@ struct ChatOperation: EngineOperation {
         let label: String
         /// Absolute path.
         let path: String
+        /// An area the user marked on the photo, as `MarkedArea.edges`: the model sees it outlined.
+        var area: [Double]?
     }
 }
 
@@ -63,6 +65,9 @@ struct EditOperation: EngineOperation, Equatable {
     let images: [String]
     /// When set, only this region of `images[0]` is repainted; every other pixel is kept.
     let maskTarget: String?
+    /// The area the user marked, as `MarkedArea.edges`: only it is repainted, and the result is `images[0]`
+    /// at its own size, `width` by `height`, with the area drawn again. Takes the place of `maskTarget`.
+    var area: [Double]?
     /// The share of its schedule the model runs, up to 1: below 1 it starts from `images[0]` and changes it less.
     var strength: Double = 1
     /// When set, the model compares its result with the prompt and draws it once more if the change is missing.
@@ -74,8 +79,25 @@ struct EditOperation: EngineOperation, Equatable {
     let output: String
 
     private enum CodingKeys: String, CodingKey {
-        case model, prompt, images, maskTarget = "mask_target", strength, verify, width, height, steps, seed, output
+        case model, prompt, images, maskTarget = "mask_target", area, strength, verify, width, height, steps, seed, output
     }
+}
+
+/// Gives `image` more room: placed at `placement` on a canvas of `width` by `height`, the space around it
+/// is filled following `prompt`, and the image itself is kept.
+struct ExtendOperation: EngineOperation, Equatable {
+    static let name = "extend"
+    let model: String
+    let prompt: String
+    /// Absolute path.
+    let image: String
+    let width: Int
+    let height: Int
+    /// Where the image sits on the canvas, in pixels: left, top, right, bottom.
+    let placement: [Int]
+    let steps: Int
+    let seed: Int
+    let output: String
 }
 
 /// Enlarges `image` to `width` by `height` and keeps what it shows.

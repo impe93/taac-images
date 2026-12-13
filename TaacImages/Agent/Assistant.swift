@@ -42,17 +42,33 @@ struct Assistant {
     }
 
     /// The chat as the language model sees it: instructions, recent turns, and the image state
-    /// stated right before the user's latest message, which also shows it the uploaded photos.
+    /// stated right before the user's latest message, which also shows it the uploaded photos and the
+    /// area the user marked with it, outlined on the image it was marked on.
     static func messages(
         for conversation: Conversation,
         catalog: ModelCatalog,
         folder: URL
     ) -> [ChatOperation.Message] {
-        let photos = conversation.attachments.enumerated().map { index, upload in
+        let uploads = conversation.attachments.enumerated().map { index, upload in
             ChatOperation.Photo(label: "image \(index + 1)", path: folder.appending(path: upload.fileName).path)
         }
+        let marked = latestMark(of: conversation).map { mark in
+            ChatOperation.Photo(
+                label: "image \(canvasNumber(of: conversation)) with the marked area",
+                path: folder.appending(path: mark.fileName).path,
+                area: mark.area.edges
+            )
+        }
+        let photos = uploads + (marked.map { [$0] } ?? [])
         var messages = [
-            ChatOperation.Message(role: "system", content: systemPrompt(catalog: catalog, showsPhotos: !photos.isEmpty))
+            ChatOperation.Message(
+                role: "system",
+                content: systemPrompt(
+                    catalog: catalog,
+                    showsPhotos: !uploads.isEmpty,
+                    markedImage: marked == nil ? nil : canvasNumber(of: conversation)
+                )
+            )
         ]
         let recent = conversation.messages.suffix(historyLength)
         for message in recent {
@@ -80,12 +96,28 @@ struct Assistant {
             "image \(index + 1)" + (newUploads.contains(upload.id) ? " (uploaded with this message)" : "")
         }
         let uploadList = uploads.isEmpty ? "none" : uploads.joined(separator: ", ")
-        return "[Current images — \(canvas). Photos uploaded by the user: \(uploadList).]"
+        let mark = latestMark(of: conversation) == nil
+            ? ""
+            : " The user marked an area of image \(canvasNumber(of: conversation)): \"this\", \"here\" and \"there\" mean that area."
+        return "[Current images — \(canvas). Photos uploaded by the user: \(uploadList).\(mark)]"
+    }
+
+    /// The area the user marked with their latest message, if they marked one.
+    private static func latestMark(of conversation: Conversation) -> CanvasMark? {
+        guard let latest = conversation.messages.last, latest.role == .user else { return nil }
+        return latest.mark
+    }
+
+    /// The number of the image on the canvas: image 0, or the photo uploaded last while nothing was made yet.
+    private static func canvasNumber(of conversation: Conversation) -> Int {
+        conversation.selectedVersion == nil ? conversation.attachments.count : 0
     }
 
     /// The instructions. With `showsPhotos` they also say that the model sees the uploaded photos and
     /// what it can take from them by looking; without, they are the same text as before it could see.
-    static func systemPrompt(catalog: ModelCatalog, showsPhotos: Bool) -> String {
+    /// With `markedImage`, the number of the image the user marked an area of, they say how to work on
+    /// that area.
+    static func systemPrompt(catalog: ModelCatalog, showsPhotos: Bool, markedImage: Int? = nil) -> String {
         let styles = catalog.generationModels.flatMap { model in
             model.styles.map { "- \($0.rawValue), for \($0.scope) (rendered by \(model.descriptor.name)):\n\(rules(model.promptGuide))" }
         }.sorted().joined(separator: "\n")
@@ -102,6 +134,19 @@ struct Assistant {
                 garment or object has to appear, words cannot carry it: use compose_images or swap_face.
                 """
             : ""
+        let marked = markedImage.map { number in
+            """
+
+
+                ## The marked area
+                The user marked an area of image \(number). It is shown at the top of their latest message with a \
+                red outline, which only shows you the area and is not part of the image. Whatever they ask \
+                about that area ("this", "here", "there": remove it, replace it, change it, put something \
+                there) is done with edit_image on image \(number): the app repaints only the marked area and \
+                keeps everything else exactly as it is. Look at what is inside the outline and name it in the \
+                instruction as you see it, with the change the user asked for. Leave `target` out.
+                """
+        } ?? ""
 
         return """
             You are the creative director inside TaacImage, a desktop app that creates and edits images with \
@@ -141,7 +186,16 @@ struct Assistant {
             quick draft they like, finished; or the image on the canvas or an uploaded photo enlarged, \
             upscaled, sharper, at a higher resolution or in a higher quality. Call it with no arguments and \
             no text; a draft is drawn again in full, any other image comes back as the same picture, \
-            larger. When the canvas shows an uploaded photo, it works on that photo.\(traits)
+            larger. When the canvas shows an uploaded photo, it works on that photo.
+            - extend_image: the user wants the picture they have in another shape or with more around it, \
+            the picture itself unchanged: wider, taller, horizontal or vertical, in a format for a place \
+            (a YouTube thumbnail, a story, a banner), more of the sky or of the ground, zoomed out. Set \
+            `aspect_ratio` only when they name a shape or a place, chosen as for generate_image. `side` is \
+            where the new space goes: top for more of the sky or of what is above, bottom for more of the \
+            ground, the floor, the water or what is in front, left or right when they name that side, all \
+            for more room on every side or for a new shape alone. `scene` says in English what the new \
+            space shows, continuing what the picture already shows. Not for a sharper or higher-resolution \
+            version of the same picture: that is finish_image.\(traits)
 
             ## Prompts for generate_image
             Choose the `style` the user is after; each style is rendered by a different model and needs its \
@@ -168,7 +222,7 @@ struct Assistant {
             by its number ("the person from image 1 in the pose of image 2, wearing the outfit from image 3").
             In edit_image set `subtle` to true only when the user asks for the change to be light or faint \
             (slightly, a little, a bit, a touch, barely, just a hint): the app then applies the change \
-            lightly, and the instruction still states the change plainly, as the rules above ask.
+            lightly, and the instruction still states the change plainly, as the rules above ask.\(marked)
             """
     }
 

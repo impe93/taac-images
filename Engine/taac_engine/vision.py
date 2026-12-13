@@ -7,11 +7,14 @@ too, so a turn with photos runs there, under the same sampling and the same guar
 from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_tokenizer
 from mlx_vlm import load, stream_generate
+from PIL import Image, ImageDraw
 
 from .chat import MAX_TOKENS, SAMPLING, marked_strings, no_media_marks, no_reasoning, split_tool_call
 
 # The form the pool keeps this build of the model under, apart from the text-only one.
 FORM = "vision"
+# The colour of the outline around an area the user marked on a photo.
+OUTLINE = "red"
 
 
 def chat(request: dict, report, pool) -> dict:
@@ -48,17 +51,31 @@ def _load(path):
     return model, processor, load_tokenizer(path)
 
 
-def with_image_parts(messages: list[dict]) -> tuple[list[dict], list[str]]:
-    """The messages as the chat template reads images, and the photos' paths in the order it meets them.
+def with_image_parts(messages: list[dict]) -> tuple[list[dict], list[str | Image.Image]]:
+    """The messages as the chat template reads images, and the photos in the order it meets them.
 
-    A message's `images` go in front of its text, each introduced by its `label`.
+    A message's `images` go in front of its text, each introduced by its `label`. A photo with an `area`
+    is shown with that area outlined, so the model sees what the user marked.
     """
     shown, photos = [], []
     for message in messages:
         parts = []
         for image in message.get("images") or []:
             parts += [{"type": "text", "text": f"{image['label']}:"}, {"type": "image"}]
-            photos.append(image["path"])
+            photos.append(outlined(image["path"], image["area"]) if image.get("area") else image["path"])
         content = [*parts, {"type": "text", "text": message["content"]}] if parts else message["content"]
         shown.append({"role": message["role"], "content": content})
     return shown, photos
+
+
+def outlined(path: str, area: list[float]) -> Image.Image:
+    """The photo with a rectangle drawn around `area` (left, top, right, bottom, as fractions of the photo)."""
+    photo = Image.open(path).convert("RGB")
+    width, height = photo.size
+    left, top, right, bottom = area
+    ImageDraw.Draw(photo).rectangle(
+        (left * width, top * height, right * width, bottom * height),
+        outline=OUTLINE,
+        width=max(4, min(width, height) // 128),
+    )
+    return photo

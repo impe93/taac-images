@@ -91,6 +91,64 @@ struct AppModelTests {
         #expect(operation.output == model.canvasURL?.path)
     }
 
+    @Test func aMarkedAreaGoesOutWithTheMessageAndConfinesTheEdit() async throws {
+        let engine = FakeEngine()
+        engine.results["chat"] = Fixture.toolCall("generate_image", [
+            "prompt": "A living room", "style": "photorealistic", "aspect_ratio": "1:1",
+        ])
+        let model = readyModel(engine: engine)
+        await model.send("A living room")
+        let canvas = try #require(model.store.selected?.canvasFileName)
+        // The fake engine draws nothing: an image file stands in for the one on the canvas.
+        let room = Fixture.image(width: 1024, height: 768, in: model.store.folder(for: try #require(model.store.selected?.id)))
+        try FileManager.default.moveItem(at: room, to: try #require(model.canvasURL))
+
+        let area = MarkedArea(left: 0.6, top: 0, right: 0.8, bottom: 0.66)
+        model.isMarking = true
+        model.draftMark = area
+        engine.results["chat"] = Fixture.toolCall("edit_image", [
+            "instruction": "Remove the floor lamp.", "target": "the lamp", "image": .number(0),
+        ])
+        await model.send("Remove this")
+
+        #expect(!model.isMarking)
+        #expect(model.draftMark == nil)
+        let conversation = try #require(model.store.selected)
+        #expect(conversation.messages[2].mark == CanvasMark(fileName: canvas, area: area))
+        let request = try #require(engine.operations(of: ChatOperation.self).last)
+        #expect(request.messages.last?.images?.first?.area == area.edges)
+
+        let operation = try #require(engine.operations(of: EditOperation.self).first)
+        #expect(operation.area == area.edges)
+        #expect(operation.maskTarget == nil)
+        #expect((operation.width, operation.height) == (1024, 768))
+        #expect(conversation.versions.last?.action == .edit(instruction: "Remove the floor lamp.", target: nil, image: 0, area: area))
+        #expect(conversation.messages.last?.text == "Done: only the area you marked has changed.")
+    }
+
+    @Test func stoppingMarkingDropsTheMark() {
+        let model = readyModel(engine: FakeEngine())
+        model.isMarking = true
+        model.draftMark = MarkedArea(left: 0, top: 0, right: 0.5, bottom: 0.5)
+        model.isMarking = false
+        #expect(model.draftMark == nil)
+    }
+
+    @Test func anExtensionGivesTheCanvasImageMoreRoom() async throws {
+        let engine = FakeEngine()
+        let model = readyModel(engine: engine)
+        model.attach([Fixture.image(width: 1024, height: 1024, in: Fixture.folder())])
+        engine.results["chat"] = Fixture.toolCall("extend_image", ["scene": "More of the beach.", "aspect_ratio": "16:9"])
+
+        await model.send("Make it horizontal for YouTube")
+        let operation = try #require(engine.operations(of: ExtendOperation.self).first)
+        #expect((operation.width, operation.height) == (1344, 768))
+        #expect(operation.placement == [288, 0, 1056, 768])
+        let conversation = try #require(model.store.selected)
+        #expect(conversation.versions.first?.size == PixelSize(width: 1344, height: 768))
+        #expect(conversation.messages.last?.text == AssistantAction.extend(scene: "", aspectRatio: nil, side: nil).confirmation)
+    }
+
     @Test func attachedPhotosGoOutWithTheMessageAndAreEdited() async throws {
         let engine = FakeEngine()
         engine.results["chat"] = Fixture.toolCall("edit_image", [

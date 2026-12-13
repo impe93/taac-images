@@ -51,8 +51,11 @@ private struct MessageView: View {
         switch message.role {
         case .user:
             VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-                if !message.attachments.isEmpty {
+                if !message.attachments.isEmpty || message.mark != nil {
                     HStack(spacing: Theme.Spacing.small) {
+                        if let mark = message.mark {
+                            MarkedThumbnail(url: folder.appending(path: mark.fileName), area: mark.area)
+                        }
                         ForEach(message.attachments) { attachment in
                             Thumbnail(
                                 url: folder.appending(path: attachment.fileName),

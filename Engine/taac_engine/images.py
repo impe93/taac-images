@@ -1,10 +1,12 @@
-"""The image models: text-to-image, instruction-based editing and enlarging, through mflux."""
+"""The image models: text-to-image, instruction-based editing, extending and enlarging, through mflux."""
 
 from pathlib import Path
 
 import numpy as np
 from mflux.models.anima.variants.txt2img.anima import Anima
 from mflux.models.common.config import ModelConfig
+from mflux.models.qwen21.latent_creator.qwen_image21_latent_creator import QwenImage21LatentCreator
+from mflux.models.qwen21.model.qwen21_text_encoder.grounding import QwenImage21Grounding
 from mflux.models.qwen21.variants.edit.qwen_image_21_edit import QwenImage21Edit
 from mflux.models.seedvr2.variants.upscale.seedvr2 import SeedVR2
 from mflux.models.z_image import ZImage
@@ -47,6 +49,13 @@ BLOCK = 16
 CHANGED = 20
 # Highest typical difference of the unchanged blocks for it to be mere re-rendering noise.
 NOISE = 8
+
+# Width, in pixels, of the band along an extended image's new edges that is drawn again to blend into
+# the new space. Narrower, a line shows where a plain sky meets the new one; this wide, the image changes
+# by about 3 levels in 255 next to its edge and not at all past the band.
+BLEND = 48
+# What the new space of an extended image shows the edit model before it is drawn.
+EMPTY = "white"
 
 
 def _warm(request: dict, report, pool, loader):
@@ -103,8 +112,22 @@ def generate(request: dict, report, pool) -> dict:
     return _save(image.image.convert("RGB"), request["output"])
 
 
+def _edit_model(path):
+    return QwenImage21Edit(model_path=str(path), model_config=ModelConfig.qwen_image_21_turbo())
+
+
+def _area_mask(area: list[float], size: tuple[int, int]) -> Image.Image:
+    """The mask of an `area` given as fractions of the image (left, top, right, bottom): white inside,
+    with the margin and the soft edge the edit model gives the boxes it finds by itself."""
+    return QwenImage21Grounding.rasterize_mask(tuple(area), size)
+
+
 def edit(request: dict, report, pool) -> dict:
     """Edits `images[0]` following the prompt, with the other images as references.
+
+    With an `area` (left, top, right, bottom, as fractions of the image) only that area is repainted.
+    The model draws at its own size and the area is put back into the source at the source's size,
+    `width` by `height`: every pixel outside it stays exactly as it was.
 
     With a `mask_target`, the model locates that region and repaints only it: every pixel outside is
     copied from the source. Without one, or if the region cannot be found, the whole image is edited
@@ -118,29 +141,29 @@ def edit(request: dict, report, pool) -> dict:
     draws it once more from the next seed. The result's `check` tells how that went: "passed",
     "retried" when the second attempt brought the change out, "failed" when neither did.
     """
-    model = _load(
-        request,
-        report,
-        pool,
-        lambda path: QwenImage21Edit(model_path=str(path), model_config=ModelConfig.qwen_image_21_turbo()),
-    )
+    model = _load(request, report, pool, _edit_model)
+    area = request.get("area")
+    size = (request["width"], request["height"])
+    # An area is drawn at the model's own size for the shape and put back at the source's.
+    drawn = QwenImage21LatentCreator.dimensions(REFERENCE, size[0] / size[1]) if area else size
 
     def run(mask_target):
         return model.generate_image(
             seed=request["seed"],
             prompt=request["prompt"],
             num_inference_steps=request["steps"],
-            width=request["width"],
-            height=request["height"],
+            width=drawn[0],
+            height=drawn[1],
             image_paths=request["images"],
+            mask_image=_area_mask(area, drawn) if area else None,
             auto_mask=mask_target,
             strength=strength,
             verify=verify,
             verify_retries=1,
-            output_resolution=MASKED_REFERENCE if mask_target else REFERENCE,
+            output_resolution=MASKED_REFERENCE if mask_target or area else REFERENCE,
         )
 
-    mask_target = request.get("mask_target")
+    mask_target = None if area else request.get("mask_target")
     strength = request.get("strength", 1)
     verify = request.get("verify", False)
     try:
@@ -152,13 +175,55 @@ def edit(request: dict, report, pool) -> dict:
         image = run(None)
 
     edited = image.image.convert("RGB")
-    if not mask_target and strength == 1:
-        edited = _keep_untouched(open_oriented(request["images"][0]).convert("RGB"), edited)
+    source = open_oriented(request["images"][0]).convert("RGB")
+    if area:
+        source = source.resize(size, Image.Resampling.LANCZOS)
+        edited = Image.composite(edited.resize(size, Image.Resampling.LANCZOS), source, _area_mask(area, size))
+    elif not mask_target and strength == 1:
+        edited = _keep_untouched(source, edited)
     result = _save(edited, request["output"])
     if verify:
         passed = "retried" if image.verification["retries"] else "passed"
         result["check"] = passed if image.verification["verified"] else "failed"
     return result
+
+
+def extend(request: dict, report, pool) -> dict:
+    """Gives `image` more room: placed at `placement` (left, top, right, bottom, in pixels) on a canvas of
+    `width` by `height`, it is shown to the edit model with the new space empty, and the model fills that
+    space following the prompt. Every pixel of the image is kept, except a narrow band along the edges
+    that meet the new space, drawn again so that the old and the new blend without a seam.
+    """
+    model = _load(request, report, pool, _edit_model)
+    left, top, right, bottom = request["placement"]
+    width, height = request["width"], request["height"]
+    image = open_oriented(request["image"]).convert("RGB").resize((right - left, bottom - top), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (width, height), EMPTY)
+    canvas.paste(image, (left, top))
+
+    # What is kept: the image, short of the blend band on each side that has new space beyond it.
+    mask = Image.new("L", (width, height), 255)
+    kept = (
+        left + BLEND if left > 0 else 0,
+        top + BLEND if top > 0 else 0,
+        right - BLEND if right < width else width,
+        bottom - BLEND if bottom < height else height,
+    )
+    mask.paste(0, kept)
+    # Soft across the band, and fully drawn again from the image's edge outward: nothing of the empty space is kept.
+    mask = mask.filter(ImageFilter.GaussianBlur(BLEND / 4))
+
+    extended = model.generate_image(
+        seed=request["seed"],
+        prompt=request["prompt"],
+        num_inference_steps=request["steps"],
+        width=width,
+        height=height,
+        image_paths=[canvas],
+        mask_image=mask,
+        output_resolution=REFERENCE,
+    )
+    return _save(extended.image.convert("RGB"), request["output"])
 
 
 def upscale(request: dict, report, pool) -> dict:

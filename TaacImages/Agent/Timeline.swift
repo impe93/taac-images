@@ -104,6 +104,18 @@ extension AspectRatio {
     }
 }
 
+extension ImageSide {
+    /// Where the new space goes, as the timeline says it.
+    var timelineName: String {
+        switch self {
+        case .top: "at the top"
+        case .bottom: "at the bottom"
+        case .left: "on the left"
+        case .right: "on the right"
+        }
+    }
+}
+
 extension RenderQuality {
     /// What the timeline adds about the quality, when it is not the standard one.
     var timelineNote: String {
@@ -139,10 +151,15 @@ extension AssistantAction {
         switch self {
         case .generate(let prompt, let style, let ratio, let quality, _):
             return "Drawing a new image — “\(prompt)”, \(style.timelineName), \(ratio.shapeName) shape\(quality.timelineNote)"
-        case .edit(let instruction, let target, let image, let strength):
+        case .edit(let instruction, let target, let image, let strength, let area):
             let focused = target.map { ", focusing on \($0)" } ?? ""
             let touch = strength == .subtle ? ", with a light touch" : ""
-            return "Editing \(Self.imageName(image)) — “\(instruction)”\(focused)\(touch)"
+            let marked = area == nil ? "" : "the marked area of "
+            return "Editing \(marked)\(Self.imageName(image)) — “\(instruction)”\(focused)\(touch)"
+        case .extend(let scene, let ratio, let side):
+            let shape = ratio.map { " in a \($0.shapeName) shape" } ?? ""
+            let more = side.map { ", with more \($0.timelineName)" } ?? ""
+            return "Giving the image on the canvas more room\(shape)\(more) — “\(scene)”"
         case .swapFace(let targetImage, let faceImage):
             return "Replacing the face on \(Self.imageName(targetImage)) with the face from \(Self.imageName(faceImage))"
         case .compose(let instruction, let images, let ratio):

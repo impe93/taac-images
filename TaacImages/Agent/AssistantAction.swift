@@ -72,8 +72,57 @@ struct PixelSize: Equatable, Codable {
 
     /// The standard ratio this shape is closest to, for showing it next to its dimensions.
     var aspectRatio: AspectRatio {
-        let shape = Double(width) / Double(height)
-        return AspectRatio.allCases.min { abs($0.shape - shape) < abs($1.shape - shape) } ?? .square
+        AspectRatio.allCases.min { abs($0.shape - shape) < abs($1.shape - shape) } ?? .square
+    }
+
+    /// Width over height.
+    var shape: Double { Double(width) / Double(height) }
+}
+
+/// A side of an image, where an extended image gets its new space.
+enum ImageSide: String, CaseIterable, Codable {
+    case top, bottom, left, right
+}
+
+/// An image grown into a larger canvas: the canvas the edit model draws, at its own size, and where
+/// the image sits on it.
+struct Extension: Equatable {
+    let canvas: PixelSize
+    /// Where the image sits on the canvas, in pixels: left, top, right, bottom.
+    let placement: [Int]
+}
+
+extension PixelSize {
+    /// How many times longer a side grows when the user asks for more room without naming a shape.
+    static let growth = 1.4
+
+    /// This image with more room: grown to `ratio` when it is another shape; otherwise each side `growth`
+    /// times longer, or only toward `side`. The image moves away from `side`, which gets the new space;
+    /// without one, or when `side` is not on the axis that grows, the image stays centred.
+    func extended(to ratio: AspectRatio?, toward side: ImageSide?) -> Extension {
+        var grown = (width: Double(width), height: Double(height))
+        if let ratio, abs(ratio.shape - shape) > 0.02 {
+            if ratio.shape > shape { grown.width = grown.height * ratio.shape } else { grown.height = grown.width / ratio.shape }
+        } else if side == .left || side == .right {
+            grown.width *= Self.growth
+        } else if side == .top || side == .bottom {
+            grown.height *= Self.growth
+        } else {
+            grown = (grown.width * Self.growth, grown.height * Self.growth)
+        }
+
+        let canvas = PixelSize(width: Int(grown.width), height: Int(grown.height)).fittedToModel
+        // At the canvas's scale; a side that did not grow spans the whole canvas.
+        let image = PixelSize(
+            width: Int((Double(width) * Double(canvas.width) / grown.width).rounded()),
+            height: Int((Double(height) * Double(canvas.height) / grown.height).rounded())
+        )
+        func start(free: Int, before: ImageSide, after: ImageSide) -> Int {
+            side == before ? free : side == after ? 0 : free / 2
+        }
+        let left = start(free: canvas.width - image.width, before: .left, after: .right)
+        let top = start(free: canvas.height - image.height, before: .top, after: .bottom)
+        return Extension(canvas: canvas, placement: [left, top, left + image.width, top + image.height])
     }
 }
 
@@ -89,9 +138,13 @@ enum AssistantAction: Equatable {
         quality: RenderQuality = .standard,
         count: Int = 1
     )
-    case edit(instruction: String, target: String?, image: Int, strength: EditStrength = .full)
+    /// With an `area`, the one the user marked on the image, only that area is repainted.
+    case edit(instruction: String, target: String?, image: Int, strength: EditStrength = .full, area: MarkedArea? = nil)
     case swapFace(targetImage: Int, faceImage: Int)
     case compose(instruction: String, images: [Int], aspectRatio: AspectRatio?)
+    /// The image on the canvas with more room around it, at `aspectRatio` or toward `side`: the picture
+    /// stays as it is and `scene` is what the new space shows.
+    case extend(scene: String, aspectRatio: AspectRatio?, side: ImageSide?)
     /// A batch of takes on the current image: same prompt and shape, different seeds.
     case moreLikeThis(count: Int)
     /// The image on the canvas at a higher quality: a draft drawn again in full, any other image enlarged.
@@ -112,7 +165,9 @@ extension AssistantAction {
             "Here is a quick draft. Tell me when you like it and I will finish it."
         case .generate: "Here is your image."
         case .finish: "Here it is in high quality: the same image, enlarged."
+        case .edit(_, _, _, _, .some): "Done: only the area you marked has changed."
         case .edit: "Done, the image is updated."
+        case .extend: "Here it is with more room: the picture is the same, and the scene goes on around it."
         case .swapFace: "Done, the face is swapped."
         case .compose: "Here is the combined image."
         case .moreLikeThis(let count):
@@ -127,6 +182,13 @@ extension AssistantAction {
     var finished: AssistantAction? {
         guard case .generate(let prompt, let style, let ratio, .draft, _) = self else { return nil }
         return .generate(prompt: prompt, style: style, aspectRatio: ratio)
+    }
+
+    /// This action carried out on the area the user marked: an edit then repaints only that area, and keeps
+    /// it when it is replayed. Every other action ignores the mark.
+    func confined(to area: MarkedArea?) -> AssistantAction {
+        guard let area, case .edit(let instruction, _, let image, let strength, _) = self else { return self }
+        return .edit(instruction: instruction, target: nil, image: image, strength: strength, area: area)
     }
 
     /// One image like this action's, from another prompt: how each take on a request is drawn and stored.
@@ -182,6 +244,16 @@ enum AssistantTools {
                     "aspect_ratio": ["type": "string", "enum": ratios],
                 ],
                 required: ["instruction", "images", "aspect_ratio"]
+            ),
+            function(
+                name: "extend_image",
+                description: "Give the image on the canvas another shape or more room around it: the picture stays as it is and the scene continues into the new space.",
+                properties: [
+                    "scene": ["type": "string", "description": "English: what the new space shows, continuing the picture, e.g. \"more of the cloudy sky above the mountains\"."],
+                    "aspect_ratio": ["type": "string", "enum": ratios, "description": "Only when the user names a shape or says where the image will be used. Leave it out otherwise."],
+                    "side": ["type": "string", "enum": .array((["all"] + ImageSide.allCases.map(\.rawValue)).map { .string($0) })],
+                ],
+                required: ["scene", "side"]
             ),
             function(
                 name: "more_like_this",
@@ -240,7 +312,15 @@ extension AssistantAction {
                 instruction: instruction,
                 target: target?.isEmpty == false ? target : nil,
                 image: arguments["image"]?.int ?? 0,
-                strength: arguments["subtle"] == .bool(true) ? .subtle : .full
+                strength: arguments["subtle"] == .bool(true) ? .subtle : .full,
+                // Set by the app from the user's mark, never by the language model: read back from storage.
+                area: arguments["area"]?.array.flatMap { MarkedArea(edges: $0.compactMap(\.number)) }
+            )
+        case "extend_image":
+            return .extend(
+                scene: arguments["scene"]?.string ?? "",
+                aspectRatio: arguments["aspect_ratio"]?.string.flatMap(AspectRatio.init),
+                side: arguments["side"]?.string.flatMap(ImageSide.init)
             )
         case "swap_face":
             guard let face = arguments["face_image"]?.int else { return nil }
@@ -271,6 +351,7 @@ extension AssistantAction {
         case .edit: "edit_image"
         case .swapFace: "swap_face"
         case .compose: "compose_images"
+        case .extend: "extend_image"
         case .moreLikeThis: "more_like_this"
         case .finish: "finish_image"
         }
@@ -288,13 +369,14 @@ extension AssistantAction {
             ]
             if count > 1 { arguments["count"] = .number(Double(count)) }
             return .object(arguments)
-        case .edit(let instruction, let target, let image, let strength):
+        case .edit(let instruction, let target, let image, let strength, let area):
             var arguments: [String: JSONValue] = [
                 "instruction": .string(instruction),
                 "image": .number(Double(image)),
             ]
             if let target { arguments["target"] = .string(target) }
             if strength == .subtle { arguments["subtle"] = .bool(true) }
+            if let area { arguments["area"] = .array(area.edges.map { .number($0) }) }
             return .object(arguments)
         case .swapFace(let targetImage, let faceImage):
             return ["target_image": .number(Double(targetImage)), "face_image": .number(Double(faceImage))]
@@ -304,6 +386,11 @@ extension AssistantAction {
                 "images": .array(images.map { .number(Double($0)) }),
             ]
             if let ratio { arguments["aspect_ratio"] = .string(ratio.rawValue) }
+            return .object(arguments)
+        case .extend(let scene, let ratio, let side):
+            var arguments: [String: JSONValue] = ["scene": .string(scene)]
+            if let ratio { arguments["aspect_ratio"] = .string(ratio.rawValue) }
+            if let side { arguments["side"] = .string(side.rawValue) }
             return .object(arguments)
         case .moreLikeThis(let count):
             return ["count": .number(Double(count))]

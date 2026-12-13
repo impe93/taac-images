@@ -4,6 +4,7 @@ import Foundation
 enum PipelineStep: Equatable {
     case generate(GenerateOperation)
     case edit(EditOperation)
+    case extend(ExtendOperation)
     case upscale(UpscaleOperation)
 }
 
@@ -21,6 +22,7 @@ struct PipelinePlan: Equatable {
         switch step {
         case .generate(let operation): PixelSize(width: operation.width, height: operation.height)
         case .edit(let operation): PixelSize(width: operation.width, height: operation.height)
+        case .extend(let operation): PixelSize(width: operation.width, height: operation.height)
         case .upscale(let operation): PixelSize(width: operation.width, height: operation.height)
         }
     }
@@ -46,7 +48,9 @@ enum PipelineError: LocalizedError, Equatable {
 ///
 /// Routing rule: new images come from the generation model that matches the style; anything that must
 /// respect existing pixels goes to the edit model, masked to a region whenever the change is local so the
-/// rest of the image is kept exactly as it was; an image that only has to grow goes to the upscale model.
+/// rest of the image is kept exactly as it was — the area the user marked, or the object the assistant
+/// named; an image that gets more room goes to the edit model too, which fills only the new space; an image
+/// that only has to grow goes to the upscale model.
 struct PipelinePlanner {
     let catalog: ModelCatalog
     /// Pixel size of an image file.
@@ -96,20 +100,31 @@ struct PipelinePlanner {
                 inputFiles: []
             )
 
-        case .edit(let instruction, let target, let image, let strength):
+        case .edit(let instruction, let target, let image, let strength, let area):
             let base = try source(image)
             return PipelinePlan(
                 step: edit(
                     prompt: "\(Self.renumbered(instruction, images: [image])) Keep everything else in the image exactly the same.",
                     sources: [base],
                     maskTarget: target,
+                    area: area,
                     strength: strength,
-                    size: outputSize(matching: base),
+                    // A marked area is put back into the image at the image's own size.
+                    size: area == nil ? outputSize(matching: base) : ownSize(of: base),
                     seed: seed,
                     output: output
                 ),
                 description: "\(base.description). Then edited: \(instruction)",
                 prompt: instruction,
+                inputFiles: [base.fileName]
+            )
+
+        case .extend(let scene, let aspectRatio, let side):
+            let base = try source(0)
+            return PipelinePlan(
+                step: extend(base, scene: scene, aspectRatio: aspectRatio, side: side, seed: seed, output: output),
+                description: "\(base.description). Then given more room around it: \(scene)",
+                prompt: scene,
                 inputFiles: [base.fileName]
             )
 
@@ -194,6 +209,7 @@ struct PipelinePlanner {
         prompt: String,
         sources: [Source],
         maskTarget: String?,
+        area: MarkedArea? = nil,
         strength: EditStrength? = nil,
         size: PixelSize,
         seed: Int,
@@ -204,6 +220,7 @@ struct PipelinePlanner {
             prompt: prompt,
             images: sources.map(\.url.path),
             maskTarget: maskTarget,
+            area: area?.edges,
             strength: strength?.share ?? 1,
             // A full edit of one image shows enough to be checked against its instruction.
             verify: strength == .full,
@@ -215,8 +232,38 @@ struct PipelinePlanner {
         ))
     }
 
+    /// The model run that gives an image more room: the edit model draws the new space around it.
+    private func extend(_ base: Source, scene: String, aspectRatio: AspectRatio?, side: ImageSide?, seed: Int, output: URL) -> PipelineStep {
+        let extended = ownSize(of: base).extended(to: aspectRatio, toward: side)
+        return .extend(ExtendOperation(
+            model: catalog.editModel.descriptor.id,
+            prompt: Self.extendPrompt(scene),
+            image: base.url.path,
+            width: extended.canvas.width,
+            height: extended.canvas.height,
+            placement: extended.placement,
+            steps: catalog.editModel.steps,
+            seed: seed,
+            output: output.path
+        ))
+    }
+
+    private func ownSize(of source: Source) -> PixelSize {
+        imageSize(source.url) ?? AspectRatio.square.size
+    }
+
     private func outputSize(matching source: Source) -> PixelSize {
-        (imageSize(source.url) ?? AspectRatio.square.size).fittedToModel
+        ownSize(of: source).fittedToModel
+    }
+
+    /// What the edit model is told when it fills the new space of an extended image, which it is shown white.
+    static func extendPrompt(_ scene: String) -> String {
+        let showing = scene.isEmpty ? "" : ": \(scene.trimmingCharacters(in: .punctuationCharacters))"
+        return """
+            Fill the white margins around the picture so that the scene continues naturally beyond its \
+            edges\(showing). Match the light, perspective, colours and style of the picture, so that no \
+            border or seam is visible.
+            """
     }
 
     /// The fixed wording the swap-face action always renders with.
@@ -266,13 +313,14 @@ struct PipelinePlanner {
                 inputFiles: version.inputFiles
             )
 
-        case .edit(let instruction, let target, let image, let strength):
+        case .edit(let instruction, let target, let image, let strength, let area):
             let base = try source(at: 0)
             return PipelinePlan(
                 step: edit(
                     prompt: "\(Self.renumbered(instruction, images: [image])) Keep everything else in the image exactly the same.",
                     sources: [base],
                     maskTarget: target,
+                    area: area,
                     strength: strength,
                     size: version.size ?? outputSize(matching: base),
                     seed: seed,
@@ -294,6 +342,14 @@ struct PipelinePlanner {
                     seed: seed,
                     output: output
                 ),
+                description: version.description,
+                prompt: version.prompt,
+                inputFiles: version.inputFiles
+            )
+
+        case .extend(let scene, let aspectRatio, let side):
+            return PipelinePlan(
+                step: extend(try source(at: 0), scene: scene, aspectRatio: aspectRatio, side: side, seed: seed, output: output),
                 description: version.description,
                 prompt: version.prompt,
                 inputFiles: version.inputFiles

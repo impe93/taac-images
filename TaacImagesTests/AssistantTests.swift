@@ -111,6 +111,7 @@ struct AssistantTests {
         #expect(prompt.contains("- `count`:"))
         #expect(prompt.contains("`subtle`"))
         #expect(prompt.contains("- finish_image:"))
+        #expect(prompt.contains("- extend_image:"))
     }
 
     @Test func anEmptyCanvasIsStated() {
@@ -150,13 +151,54 @@ struct AssistantTests {
         #expect(prompt.contains("carried out by \(catalog.editModel.descriptor.name)"))
     }
 
+    @Test func aMarkedAreaIsShownOutlinedOnTheImageItWasMarkedOn() {
+        var conversation = conversation("A living room", "Here it is.")
+        let version = ImageVersion(fileName: "room.png", description: "A living room with a floor lamp")
+        conversation.versions = [version]
+        conversation.selectedVersionID = version.id
+        let area = MarkedArea(left: 0.6, top: 0, right: 0.8, bottom: 0.66)
+        conversation.messages.append(
+            ChatMessage(role: .user, text: "Remove this", mark: CanvasMark(fileName: "room.png", area: area))
+        )
+
+        let messages = Assistant.messages(for: conversation, catalog: catalog, folder: folder)
+        #expect(messages.last?.images == [
+            ChatOperation.Photo(label: "image 0 with the marked area", path: "/conversation/room.png", area: area.edges)
+        ])
+        #expect(messages.last?.content.contains(
+            "Photos uploaded by the user: none. The user marked an area of image 0: \"this\", \"here\" and \"there\" mean that area.]"
+        ) == true)
+        #expect(messages[0].content == Assistant.systemPrompt(catalog: catalog, showsPhotos: false, markedImage: 0))
+        #expect(messages[0].content.contains("## The marked area\nThe user marked an area of image 0."))
+    }
+
+    @Test func aMarkOnAnUploadedPhotoNamesThatPhoto() {
+        var conversation = conversation("Remove this")
+        conversation.messages[0].attachments = [Attachment(fileName: "a.png"), Attachment(fileName: "b.png")]
+        conversation.messages[0].mark = CanvasMark(fileName: "b.png", area: MarkedArea(left: 0, top: 0, right: 1, bottom: 1))
+
+        let messages = Assistant.messages(for: conversation, catalog: catalog, folder: folder)
+        #expect(messages.last?.images?.map(\.label) == ["image 1", "image 2", "image 2 with the marked area"])
+        #expect(messages.last?.content.contains("The user marked an area of image 2") == true)
+    }
+
+    @Test func anOlderMarkIsNotShownAgain() {
+        var conversation = conversation("Remove this", "Done.", "Now make it night")
+        conversation.messages[0].mark = CanvasMark(fileName: "room.png", area: MarkedArea(left: 0, top: 0, right: 1, bottom: 1))
+
+        let messages = Assistant.messages(for: conversation, catalog: catalog, folder: folder)
+        #expect(messages.allSatisfy { $0.images == nil })
+        #expect(messages[0].content == Assistant.systemPrompt(catalog: catalog, showsPhotos: false))
+        #expect(!messages[0].content.contains("marked"))
+    }
+
     @Test func theInstructionsMentionSightOnlyWhenPhotosAreShown() {
         let blind = Assistant.systemPrompt(catalog: catalog, showsPhotos: false)
         let sighted = Assistant.systemPrompt(catalog: catalog, showsPhotos: true)
         #expect(!blind.contains("You can see them"))
         #expect(sighted.contains("numbered in upload order. You can see them"))
         #expect(sighted.contains("placed into a scene."))
-        #expect(sighted.contains("it works on that photo.\n- A photo can also be only a reference"))
+        #expect(sighted.contains("that is finish_image.\n- A photo can also be only a reference"))
         #expect(sighted.count > blind.count)
     }
 }

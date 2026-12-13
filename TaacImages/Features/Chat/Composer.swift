@@ -14,7 +14,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-            if !model.draftImages.isEmpty {
+            if !model.draftImages.isEmpty || model.draftMark != nil {
                 attachments
             }
             HStack(alignment: .bottom, spacing: Theme.Spacing.medium) {
@@ -24,7 +24,11 @@ struct Composer: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.Palette.secondaryText)
                         .help("Attach photos to edit, or to take a face, a pose or an outfit from")
-                    TextField("Enter your message here...", text: $draft, axis: .vertical)
+                    TextField(
+                        model.draftMark == nil ? "Enter your message here..." : "What should happen there?",
+                        text: $draft,
+                        axis: .vertical
+                    )
                         .textFieldStyle(.plain)
                         .lineLimit(1...6)
                         .focused($isFocused)
@@ -48,22 +52,32 @@ struct Composer: View {
         }
         .onAppear { isFocused = true }
         .onChange(of: model.store.selectedID) { isFocused = true }
+        // Once an area is marked, the next thing to do is to say what should happen there.
+        .onChange(of: model.draftMark) { if model.draftMark != nil { isFocused = true } }
     }
 
     private var attachments: some View {
         HStack(spacing: Theme.Spacing.small) {
+            if let area = model.draftMark, let canvas = model.canvasURL {
+                MarkedThumbnail(url: canvas, area: area)
+                    .overlay(alignment: .topTrailing) {
+                        removeButton { model.isMarking = false }
+                    }
+            }
             ForEach(model.draftImages, id: \.self) { url in
                 Thumbnail(url: url, size: Theme.Size.thumbnail, cornerRadius: Theme.Radius.thumbnail)
                     .overlay(alignment: .topTrailing) {
-                        Button("Remove", systemImage: "xmark.circle.fill") {
-                            model.draftImages.removeAll { $0 == url }
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.plain)
-                        .padding(2)
+                        removeButton { model.draftImages.removeAll { $0 == url } }
                     }
             }
         }
+    }
+
+    private func removeButton(_ remove: @escaping () -> Void) -> some View {
+        Button("Remove", systemImage: "xmark.circle.fill", action: remove)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .padding(2)
     }
 
     private func send() {

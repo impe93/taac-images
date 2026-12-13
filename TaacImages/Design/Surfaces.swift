@@ -90,3 +90,29 @@ struct Thumbnail: View {
             .contentShape(.rect)
     }
 }
+
+/// The part of an image file the user marked, the way a message carries it: what "this" pointed at,
+/// cropped to the mark and framed by its dashed outline.
+struct MarkedThumbnail: View {
+    let url: URL
+    let area: MarkedArea
+
+    var body: some View {
+        Group {
+            if let image = NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+               let part = image.cropping(to: area.rect(in: CGSize(width: image.width, height: image.height))) {
+                Image(decorative: part, scale: 1).resizable().scaledToFill()
+            } else {
+                Theme.Palette.surface
+            }
+        }
+        .frame(width: Theme.Size.thumbnail.width, height: Theme.Size.thumbnail.height)
+        .clipShape(.rect(cornerRadius: Theme.Radius.thumbnail))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.thumbnail)
+                .strokeBorder(Theme.Palette.text, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+        }
+        .contentShape(.rect)
+        .help("The area marked on the image")
+    }
+}

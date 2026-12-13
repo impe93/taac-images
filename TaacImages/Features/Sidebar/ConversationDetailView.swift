@@ -41,7 +41,7 @@ struct ConversationDetailView: View {
                                 row("\(size.width) × \(size.height)", detail: size.aspectRatio.rawValue)
                             }
                         }
-                        if case .edit(_, _, _, let strength) = conversation.selectedVersion?.action {
+                        if case .edit(_, _, _, let strength, _) = conversation.selectedVersion?.action {
                             section("Change") {
                                 row(strength.rawValue.capitalized, detail: "\(Int(strength.share * 100))% strength")
                             }
